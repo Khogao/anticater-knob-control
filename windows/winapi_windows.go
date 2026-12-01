@@ -445,7 +445,13 @@ func repairAutostart() {
 	if err != nil {
 		return
 	}
-	old := runCommandExe(autostartValue())
+	val := strings.TrimSpace(autostartValue())
+	// An unquoted command with spaces is ambiguous (`C:\my.exe dir\x.exe`), so
+	// it is never rewritten automatically; the menu can still replace it.
+	if !strings.HasPrefix(val, `"`) && strings.ContainsAny(val, " \t") {
+		return
+	}
+	old := runCommandExe(val)
 	if old == "" || samePath(old, exe) {
 		return
 	}
