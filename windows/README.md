@@ -98,7 +98,7 @@ callback của hook; cảnh báo này là bình thường.
 | Thêm X vào cấu hình | Tạo hồ sơ cho app vừa dùng gần nhất, chép từ hồ sơ mặc định |
 | Mở log | Mở `knob.log` |
 | Báo cáo chẩn đoán | Ghi và mở `knob-diagnostic.txt` |
-| Khởi động cùng Windows | Bật/tắt mục `AnticaterKnob` trong `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
+| Khởi động cùng Windows | Bật/tắt mục `AnticaterKnob` trong `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Dấu tích chỉ hiện khi mục đó trỏ đúng file exe đang chạy. Nếu thư mục app bị dời và file exe cũ không còn, lần chạy sau app tự sửa mục đó trỏ sang chỗ mới |
 | Thoát | Thoát app |
 
 **Ngôn ngữ**

@@ -732,6 +732,7 @@ func main() {
 		logf("settings page unavailable: %v", err)
 	}
 
+	repairAutostart()
 	pSetTimer.Call(hwndMain, timerHousekeeping, 1000, 0)
 	logf("started; config %s", configPath())
 	ledStart()

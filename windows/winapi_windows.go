@@ -3,6 +3,7 @@ package main
 // Thin Win32 bindings using only the standard library (no cgo, no modules).
 
 import (
+	"os"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -356,21 +357,93 @@ func sendMouseButton(downFlag, upFlag uint32) {
 const runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 const runValue = "AnticaterKnob"
 
-func autostartEnabled() bool {
+// autostartValue returns the command stored under the Run key, or "" when
+// there is none.
+func autostartValue() string {
 	var size uint32
-	r, _, _ := pRegGetValueW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(u16(runKey))),
-		uintptr(unsafe.Pointer(u16(runValue))), rrfRtRegSZ, 0, 0, uintptr(unsafe.Pointer(&size)))
-	return r == 0
+	key, name := u16(runKey), u16(runValue)
+	r, _, _ := pRegGetValueW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(key)),
+		uintptr(unsafe.Pointer(name)), rrfRtRegSZ, 0, 0, uintptr(unsafe.Pointer(&size)))
+	if r != 0 || size < 2 {
+		return ""
+	}
+	buf := make([]uint16, size/2+1)
+	size = uint32(len(buf) * 2)
+	r, _, _ = pRegGetValueW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(key)),
+		uintptr(unsafe.Pointer(name)), rrfRtRegSZ, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
+	if r != 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf)
 }
 
+// runCommandExe takes the program path out of a Run command line:
+// `"C:\a b\x.exe" --flag` gives `C:\a b\x.exe`.
+func runCommandExe(cmd string) string {
+	cmd = strings.TrimSpace(cmd)
+	if strings.HasPrefix(cmd, `"`) {
+		if end := strings.Index(cmd[1:], `"`); end >= 0 {
+			return cmd[1 : 1+end]
+		}
+		return cmd[1:]
+	}
+	if i := strings.Index(cmd, " "); i >= 0 {
+		return cmd[:i]
+	}
+	return cmd
+}
+
+// samePath compares two Windows paths, ignoring case and slash direction.
+func samePath(a, b string) bool {
+	norm := func(p string) string { return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), "/", `\`)) }
+	return a != "" && norm(a) == norm(b)
+}
+
+// autostartEnabled reports whether Windows will start THIS copy of the app at
+// sign-in. An entry left by a copy in another folder does not count, so the
+// menu tick matches what really happens.
+func autostartEnabled() bool {
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	return samePath(runCommandExe(autostartValue()), exe)
+}
+
+// setAutostart adds or removes the Run entry and reports a failure in a balloon.
 func setAutostart(on bool, exePath string) {
+	key, name := u16(runKey), u16(runValue)
 	if !on {
-		pRegDeleteKeyValueW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(u16(runKey))), uintptr(unsafe.Pointer(u16(runValue))))
+		if r, _, _ := pRegDeleteKeyValueW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(name))); r != 0 && r != uintptr(syscall.ERROR_FILE_NOT_FOUND) {
+			balloon("Anticater Knob", L("Không tắt được khởi động cùng Windows: ", "Could not turn off start with Windows: ")+syscall.Errno(r).Error())
+		}
 		return
 	}
 	val, _ := syscall.UTF16FromString(`"` + exePath + `"`)
-	pRegSetKeyValueW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(u16(runKey))), uintptr(unsafe.Pointer(u16(runValue))),
-		regSZ, uintptr(unsafe.Pointer(&val[0])), uintptr(len(val)*2))
+	if r, _, _ := pRegSetKeyValueW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(name)),
+		regSZ, uintptr(unsafe.Pointer(&val[0])), uintptr(len(val)*2)); r != 0 {
+		balloon("Anticater Knob", L("Không bật được khởi động cùng Windows: ", "Could not turn on start with Windows: ")+syscall.Errno(r).Error())
+	}
+}
+
+// repairAutostart runs at start-up. When the Run entry points to an exe that
+// no longer exists (the app folder was moved or renamed), it is pointed at
+// this copy, so start with Windows keeps working. An entry that points to
+// another copy that still exists is left alone.
+func repairAutostart() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	old := runCommandExe(autostartValue())
+	if old == "" || samePath(old, exe) {
+		return
+	}
+	if _, err := os.Stat(old); err == nil {
+		return
+	}
+	logf("start with Windows pointed to missing %s; now %s", old, exe)
+	setAutostart(true, exe)
 }
 
 // appIcon returns the icon for the tray (small) or for windows (large). It is
