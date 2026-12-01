@@ -690,9 +690,6 @@ func main() {
 	}
 
 	reloadConfig(false)
-	// Before the keyboard hook exists: a slow check of a network path here
-	// cannot hold up the message loop the hook depends on.
-	repairAutostart()
 
 	inst, _, _ := pGetModuleHandleW.Call(0)
 	className := u16(mainClassName)
@@ -709,6 +706,10 @@ func main() {
 	r, _, _ := pRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(u16("TaskbarCreated"))))
 	msgTaskbar = uint32(r)
 	trayAdd()
+	// After the tray icon (so a failure can show a notification) and before
+	// the keyboard hook: a slow check of a network path here cannot hold up
+	// the message loop the hook depends on.
+	repairAutostart()
 
 	// Consumer Control top-level collection (usage page 0x0C, usage 0x01).
 	rid := rawInputDevice{UsagePage: 0x0C, Usage: 0x01, Flags: ridevInputSink, Target: hwndMain}
