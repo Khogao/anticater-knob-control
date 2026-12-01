@@ -690,6 +690,9 @@ func main() {
 	}
 
 	reloadConfig(false)
+	// Before the keyboard hook exists: a slow check of a network path here
+	// cannot hold up the message loop the hook depends on.
+	repairAutostart()
 
 	inst, _, _ := pGetModuleHandleW.Call(0)
 	className := u16(mainClassName)
@@ -732,7 +735,6 @@ func main() {
 		logf("settings page unavailable: %v", err)
 	}
 
-	repairAutostart()
 	pSetTimer.Call(hwndMain, timerHousekeeping, 1000, 0)
 	logf("started; config %s", configPath())
 	ledStart()
