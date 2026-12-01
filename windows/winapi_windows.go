@@ -439,7 +439,9 @@ func repairAutostart() {
 	if old == "" || samePath(old, exe) {
 		return
 	}
-	if _, err := os.Stat(old); err == nil {
+	// Only a file that is really gone counts as stale: on access denied or
+	// any other error the entry may belong to a copy that still exists.
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		return
 	}
 	logf("start with Windows pointed to missing %s; now %s", old, exe)
