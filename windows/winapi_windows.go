@@ -389,19 +389,15 @@ func runCommandExe(cmd string) string {
 	}
 	// Unquoted: Windows also accepts `C:\Program Files\x.exe --flag`, so cut
 	// after the first ".exe" that ends a word rather than at the first space.
-	lower := strings.ToLower(cmd)
-	for from := 0; ; {
-		i := strings.Index(lower[from:], ".exe")
-		if i < 0 {
-			break
-		}
-		end := from + i + len(".exe")
-		if end == len(cmd) || cmd[end] == ' ' {
+	// Compare byte by byte against the ASCII ".exe" so offsets stay valid for
+	// any UTF-8 path (strings.ToLower can change byte lengths).
+	for i := 0; i+4 <= len(cmd); i++ {
+		end := i + 4
+		if strings.EqualFold(cmd[i:end], ".exe") && (end == len(cmd) || cmd[end] == ' ' || cmd[end] == '\t') {
 			return cmd[:end]
 		}
-		from = end
 	}
-	if i := strings.Index(cmd, " "); i >= 0 {
+	if i := strings.IndexAny(cmd, " \t"); i >= 0 {
 		return cmd[:i]
 	}
 	return cmd
