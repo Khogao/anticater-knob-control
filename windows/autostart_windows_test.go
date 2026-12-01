@@ -10,7 +10,10 @@ func TestRunCommandExe(t *testing.T) {
 		`C:\Tools\x.exe`:        `C:\Tools\x.exe`,
 		`  "C:\x.exe"  `:        `C:\x.exe`,
 		`"C:\unterminated.exe`:  `C:\unterminated.exe`,
-		``:                      ``,
+		`C:\Program Files\Anticater Knob\AnticaterKnob.exe`: `C:\Program Files\Anticater Knob\AnticaterKnob.exe`,
+		`C:\Program Files\Knob\AnticaterKnob.EXE --min`:     `C:\Program Files\Knob\AnticaterKnob.EXE`,
+		`C:\my.exes\x.exe`: `C:\my.exes\x.exe`,
+		``:                 ``,
 	}
 	for in, want := range cases {
 		if got := runCommandExe(in); got != want {
