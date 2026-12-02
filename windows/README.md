@@ -448,7 +448,9 @@ Theo thứ tự ưu tiên:
 | Hành động chạy hai lần mỗi khấc | Đời núm gửi hai nấc mỗi khấc: đặt `"every": 2` (cột "Mỗi") |
 | Không build lại được | App đang chạy nên file exe bị khoá |
 
-File sinh ra khi chạy, đều nằm cạnh exe: `knob-config.json`, `knob.log`, `knob-diagnostic.txt`.
+File sinh ra khi chạy, đều nằm cạnh exe: `knob-config.json`, `knob.log`, `knob-diagnostic.txt`, `knob-crash.log`.
+
+`knob-crash.log` nhận báo cáo lỗi của Go khi app chết đột ngột (bản build không có cửa sổ console nên trước đây báo cáo này mất). Mỗi dòng `knob.log` có ngày giờ; khi app thoát bình thường, `knob.log` ghi một dòng `exit: ...` nêu lý do. App biến khỏi khay mà `knob.log` không có dòng `exit:` thì xem `knob-crash.log`.
 File app đọc nếu có: `AnticaterKnob.ico`.
 
 ## 12. Tài nguyên kèm theo

@@ -57,6 +57,7 @@ var (
 	pShellNotifyIconW          = shell32.NewProc("Shell_NotifyIconW")
 	pShellExecuteW             = shell32.NewProc("ShellExecuteW")
 	pGetModuleHandleW          = kernel32.NewProc("GetModuleHandleW")
+	pSetStdHandle              = kernel32.NewProc("SetStdHandle")
 	pOpenProcess               = kernel32.NewProc("OpenProcess")
 	pCloseHandle               = kernel32.NewProc("CloseHandle")
 	pQueryFullProcessImageName = kernel32.NewProc("QueryFullProcessImageNameW")
@@ -69,6 +70,7 @@ var (
 
 const (
 	wmDestroy         = 0x0002
+	wmEndSession      = 0x0016
 	wmTimer           = 0x0113
 	wmInput           = 0x00FF
 	wmApp             = 0x8000
@@ -490,4 +492,30 @@ func iconPath() string {
 
 func shellOpen(path string) {
 	pShellExecuteW.Call(0, uintptr(unsafe.Pointer(u16("open"))), uintptr(unsafe.Pointer(u16(path))), 0, 0, 1)
+}
+
+// crashFile stays open for the life of the process: the runtime writes to it
+// when the app dies.
+var crashFile *os.File
+
+// redirectCrashOutput points the process's standard error at path, so the Go
+// runtime's panic and fatal-error reports land in that file instead of being
+// lost (a -H=windowsgui build has no console). The runtime looks the handle up
+// with GetStdHandle on every write, so SetStdHandle is enough. Files over
+// 256 KB are started afresh.
+func redirectCrashOutput(path string) {
+	if st, err := os.Stat(path); err == nil && st.Size() > 256<<10 {
+		os.Remove(path)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	const stdErrorHandle = ^uintptr(11) // STD_ERROR_HANDLE = (DWORD)-12
+	if r, _, _ := pSetStdHandle.Call(stdErrorHandle, f.Fd()); r == 0 {
+		f.Close()
+		return
+	}
+	crashFile = f
+	os.Stderr = f
 }

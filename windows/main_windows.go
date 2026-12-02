@@ -99,7 +99,7 @@ func logf(format string, args ...any) {
 		}
 		logFile = f
 	}
-	fmt.Fprintf(logFile, "%s %s\n", time.Now().Format("15:04:05.000"), fmt.Sprintf(format, args...))
+	fmt.Fprintf(logFile, "%s %s\n", time.Now().Format("2006-01-02 15:04:05.000"), fmt.Sprintf(format, args...))
 }
 
 // gestureApp is the app whose profile a gesture uses: the app in front, except
@@ -605,6 +605,7 @@ func showMenu() {
 		exe, _ := os.Executable()
 		setAutostart(!autostartEnabled(), exe)
 	case cmdExit:
+		logf("exit: chosen from the tray menu")
 		pShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))
 		pPostQuitMessage.Call(0)
 	}
@@ -662,7 +663,12 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			showMenu()
 		}
 		return 0
+	case wmEndSession:
+		if wParam != 0 {
+			logf("exit: Windows is signing out or shutting down")
+		}
 	case wmDestroy:
+		logf("exit: window destroyed")
 		pPostQuitMessage.Call(0)
 		return 0
 	default:
@@ -676,6 +682,9 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 
 func main() {
 	runtime.LockOSThread()
+	// Next to the exe; GUI builds have no console, so without this a Go panic
+	// or fatal error vanishes and the app just disappears from the tray.
+	redirectCrashOutput(strings.TrimSuffix(configPath(), "knob-config.json") + "knob-crash.log")
 
 	_, _, lastErr := pCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(u16("Local\\AnticaterKnobWindows"))))
 	if errno, ok := lastErr.(syscall.Errno); ok && errno == errorAlreadyExists {
@@ -750,4 +759,5 @@ func main() {
 		pTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		pDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
+	logf("exit: message loop ended")
 }
