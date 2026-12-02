@@ -450,7 +450,7 @@ Theo thứ tự ưu tiên:
 
 File sinh ra khi chạy, đều nằm cạnh exe: `knob-config.json`, `knob.log`, `knob-diagnostic.txt`, `knob-crash.log`.
 
-`knob-crash.log` nhận báo cáo lỗi của Go khi app chết đột ngột (bản build không có cửa sổ console nên trước đây báo cáo này mất). Mỗi dòng `knob.log` có ngày giờ; khi app thoát bình thường, `knob.log` ghi một dòng `exit: ...` nêu lý do. App biến khỏi khay mà `knob.log` không có dòng `exit:` thì xem `knob-crash.log`.
+`knob-crash.log` nhận báo cáo lỗi của Go khi app chết đột ngột (bản build không có cửa sổ console nên trước đây báo cáo này mất). Mỗi dòng `knob.log` có ngày giờ; khi app thoát bình thường, `knob.log` ghi một dòng `exit: ...` nêu lý do. Khi đang bật log (`"log": true`), app biến khỏi khay mà `knob.log` không có dòng `exit:` thì xem `knob-crash.log`. Tắt log thì không có dòng `exit:` nào, kể cả khi thoát bình thường; `knob-crash.log` vẫn ghi dù log bật hay tắt.
 File app đọc nếu có: `AnticaterKnob.ico`.
 
 ## 12. Tài nguyên kèm theo
