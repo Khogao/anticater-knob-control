@@ -192,7 +192,7 @@ private struct MappingConfig: Codable {
 private struct LightConfig: Codable, Equatable {
     var auto = false
     // Apps without a colour in "apps" get one made from their name; when off
-    // they get the colour chosen in the Knob light sheet.
+    // they get the colour of the Global default profile.
     var guess = true
     // Seconds an app has to stay in front before its colour is sent. Each
     // send may be a write to the knob's flash memory, so quick app switches
@@ -1740,7 +1740,6 @@ private struct ContentView: View {
     @State private var newBundleID = ""
     @State private var selectedTemplate: ActionTemplate = .browser
     @State private var selectedModifierMode: ModifierMode = .none
-    @State private var showLightSheet = false
     @State private var newTitleText = ""
     @ObservedObject private var loginItem = LoginItem.shared
 
@@ -1756,11 +1755,6 @@ private struct ContentView: View {
                 Divider()
                 footer
             }
-        }
-        .sheet(isPresented: $showLightSheet) {
-            KnobLightSheet()
-                .environmentObject(store)
-                .environmentObject(appCatalog)
         }
     }
 
@@ -2020,16 +2014,12 @@ private struct ContentView: View {
             }
         }
         .fixedSize()
-
-        Button("Knob light…") {
-            showLightSheet = true
-        }
-        .fixedSize()
     }
 
     private var editor: some View {
         ScrollView {
             VStack(spacing: 14) {
+                KnobLightCard(profile: store.selectedProfile)
                 ForEach(KnobInput.allCases) { input in
                     ActionEditorRow(
                         input: input,
@@ -3267,7 +3257,7 @@ private let keyNameByCode: [CGKeyCode: String] = {
 // MARK: - Knob light
 //
 // One colour for the whole knob, sent only when the user clicks a button in
-// the "Knob light" sheet. The command is the vendor's, the same one the
+// the "Knob light" card of the editor. The command is the vendor's, the same one the
 // Windows and Linux apps send (see windows/knob-led.ps1):
 //   03 FD 00 06 R G B BRIGHTNESS ON, padded with zeros to 64 bytes,
 // written without response to characteristic AE41 of the knob's service AE40
@@ -3601,7 +3591,7 @@ private func knobLightAutoColour(bundleID: String) -> (hex: String, factor: Doub
     return (String(format: "%02X%02X%02X", out.0, out.1, out.2), 0.4 + 0.6 * Double((hash >> 17) % 7) / 6)
 }
 
-// What the Knob light sheet stores outside the config file.
+// What the Knob light card stores outside the config file.
 private enum KnobLightDefaults {
     static var colourHex: String { UserDefaults.standard.string(forKey: "knobLightColour") ?? "FF9124" }
     static var brightness: Double { UserDefaults.standard.object(forKey: "knobLightBrightness") as? Double ?? 45 }
@@ -3629,7 +3619,7 @@ extension ConfigStore {
 // Sends the colour of the app in front once that app has stayed in front for
 // the configured delay, and only when the colour differs from the last one
 // sent. Nothing is sent while this app itself is in front, so choosing colours
-// in the sheet sends nothing. Every automatic send is one more possible write
+// on the card sends nothing. Every automatic send is one more possible write
 // to the knob's flash, so there are two more brakes (LightConfig.minInterval,
 // maxPerHour), and the last colour sent is remembered across launches.
 @MainActor
@@ -3721,155 +3711,193 @@ private final class KnobLightFollower {
     }
 }
 
-private struct KnobLightSheet: View {
-    @Environment(\.dismiss) private var dismiss
+// The knob's light for the selected profile, at the top of the editor: the
+// "Knob lights" card of the Windows settings page (ledCard in ui/web/app.js).
+// An app or title rule has its colour; the Global default profile has the
+// colour for apps without one and the settings for all of them. Unlike the
+// Windows page nothing is sent while a colour is being picked: each send may
+// be a write to the knob's flash memory, so a colour goes out on a click of
+// "Show on the knob", or by itself once its app is in front.
+private struct KnobLightCard: View {
+    let profile: ProfileID
     @EnvironmentObject private var store: ConfigStore
-    @EnvironmentObject private var appCatalog: AppCatalog
     @ObservedObject private var light = KnobLight.shared
     @AppStorage("knobLightColour") private var colourHex = "FF9124"
     @AppStorage("knobLightBrightness") private var brightness = 45.0
     @AppStorage("knobLightCorrectGreen") private var correctGreen = true
-    @State private var colour = Color.white
+    @State private var saveTask: Task<Void, Never>?
+
+    // The profile's key in the config file; nil for the Global default.
+    private var key: String? {
+        if case .app(let key) = profile { return key }
+        return nil
+    }
+
+    private var lightConfig: LightConfig {
+        store.config.light ?? LightConfig()
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             Text("Knob light")
-                .font(.title3.weight(.semibold))
+                .font(.headline)
 
-            ColorPicker("Colour", selection: $colour, supportsOpacity: false)
-
-            HStack {
-                Text("Brightness")
-                Slider(value: $brightness, in: 5...100, step: 5)
-                Text("\(Int(brightness))%")
+            HStack(spacing: 10) {
+                Text(key == nil ? "Colour for apps without their own" : "Colour in this app")
+                ColorPicker("", selection: colour, supportsOpacity: false)
+                    .labelsHidden()
+                Text(colourText)
+                    .font(.callout)
                     .monospacedDigit()
-                    .frame(width: 44, alignment: .trailing)
+                    .foregroundStyle(.secondary)
+                if let key {
+                    Button("Use the automatic colour") {
+                        change { $0.apps[key] = nil }
+                    }
+                    .disabled(lightConfig.apps[key] == nil)
+                }
+                Spacer()
+                // No keyboard shortcut: a held key would repeat the command.
+                Button("Show on the knob") {
+                    show()
+                }
+                .disabled(light.isSending)
+                if key == nil {
+                    Button("Turn light off") {
+                        if light.turnOff() {
+                            KnobLightFollower.shared.noteManualSend("off")
+                        }
+                    }
+                    .disabled(light.isSending)
+                }
             }
 
-            Toggle("Correct for the knob's green board", isOn: $correctGreen)
-
-            Text("One colour for the whole knob, over Bluetooth. Nothing is sent until you click a button below. The knob keeps the colour after losing power, so each send may be a write to its flash memory: send when you have chosen, not repeatedly. Quit the vendor's ANTICATER app first.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if key == nil {
+                globalSettings
+            }
 
             Text(light.status)
                 .font(.callout)
+                .foregroundStyle(.secondary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Divider()
-
-            followSection
-
-            HStack {
-                // No Return shortcut: a held key would repeat the command.
-                Button("Send to knob") {
-                    colourHex = knobLightHex(colour)
-                    if light.send(hex: colourHex, brightness: Int(brightness), correctGreen: correctGreen) {
-                        KnobLightFollower.shared.noteManualSend(KnobLightFollower.signature(
-                            hex: colourHex,
-                            level: min(100, max(5, Int(brightness))),
-                            correctGreen: correctGreen
-                        ))
-                    }
-                }
-                .disabled(light.isSending)
-
-                Button("Turn light off") {
-                    if light.turnOff() {
-                        KnobLightFollower.shared.noteManualSend("off")
-                    }
-                }
-                .disabled(light.isSending)
-
-                Spacer()
-
-                Button("Close") {
-                    dismiss()
-                }
-                .keyboardShortcut(.cancelAction)
-            }
+            Text("Nothing is sent while you pick a colour. The knob keeps its colour after losing power, so each send may be a write to its flash memory. Quit the vendor's ANTICATER app: it holds the light.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(20)
-        .frame(width: 480)
-        .onAppear {
-            colour = knobLightColor(hex: colourHex)
-        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
         .onDisappear {
-            store.save(silent: true) // colours picked below are kept in memory until here
+            saveTask?.cancel()
+            store.save(silent: true)
         }
-    }
-
-    private var lightConfig: Binding<LightConfig> {
-        Binding(
-            get: { store.config.light ?? LightConfig() },
-            set: { store.config.light = $0 }
-        )
     }
 
     @ViewBuilder
-    private var followSection: some View {
-        Toggle("Follow the app in front", isOn: lightConfig.auto)
+    private var globalSettings: some View {
+        Toggle("Change the light when you switch apps", isOn: Binding(
+            get: { lightConfig.auto },
+            set: { value in change { $0.auto = value } }
+        ))
 
-        if lightConfig.wrappedValue.auto {
-            Text("Each change of colour is one more send, so one more possible write to the knob's flash memory. A colour is sent only after an app has stayed in front for the delay, not at all while this window is in front, and at most once every \(Int(lightConfig.wrappedValue.clampedMinInterval)) s and \(lightConfig.wrappedValue.clampedMaxPerHour) times an hour.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        Toggle("Apps without a colour: their brand colour, or a fixed colour from their name", isOn: Binding(
+            get: { lightConfig.guess },
+            set: { value in change { $0.guess = value } }
+        ))
 
+        HStack {
+            Text("Light brightness")
+            Slider(value: $brightness, in: 5...100, step: 5)
+                .frame(maxWidth: 260)
+            Text("\(Int(brightness))%")
+                .monospacedDigit()
+                .frame(width: 44, alignment: .trailing)
+        }
+
+        Toggle("Less green, to offset the green board inside the knob", isOn: $correctGreen)
+
+        if lightConfig.auto {
             Stepper(
-                "Delay: \(Int(lightConfig.wrappedValue.clampedDelay.rounded())) s",
+                "Wait \(Int(lightConfig.clampedDelay.rounded())) s in an app before changing the light",
                 value: Binding(
-                    get: { lightConfig.wrappedValue.clampedDelay.rounded() },
-                    set: { lightConfig.wrappedValue.delay = $0 }
+                    get: { lightConfig.clampedDelay.rounded() },
+                    set: { value in change { $0.delay = value } }
                 ),
                 in: 1...30,
                 step: 1
             )
+            .fixedSize()
 
-            Toggle("Apps without a colour get one of their own", isOn: lightConfig.guess)
+            Text("Each change of colour is one more send. Besides the wait, a colour goes out at most once every \(Int(lightConfig.clampedMinInterval)) s and \(lightConfig.clampedMaxPerHour) times an hour, and not at all while this window is in front.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
 
-            if store.sortedAppIDs.isEmpty {
-                Text("Add an app in the sidebar to give it a colour.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(store.sortedAppIDs, id: \.self) { key in
-                            HStack {
-                                Text(profileDisplayName(key, catalog: appCatalog))
-                                    .lineLimit(1)
-                                Spacer()
-                                if lightConfig.wrappedValue.apps[key] != nil {
-                                    Button("Clear") {
-                                        lightConfig.wrappedValue.apps[key] = nil
-                                    }
-                                    .controlSize(.small)
-                                }
-                                ColorPicker("", selection: appColour(key), supportsOpacity: false)
-                                    .labelsHidden()
-                            }
-                        }
-                    }
+    // The colour in force for the profile: (RRGGBB or "off", brightness factor).
+    private var inForce: (hex: String, factor: Double) {
+        guard let key else { return (colourHex, 1) }
+        let parts = profileKeyParts(key)
+        return store.lightColour(bundleID: parts.bundleID, title: parts.text)
+    }
+
+    private var colour: Binding<Color> {
+        Binding(
+            get: { knobLightColor(hex: inForce.hex) },
+            set: { picked in
+                let hex = knobLightHex(picked)
+                if let key {
+                    change { $0.apps[key] = hex }
+                } else {
+                    colourHex = hex
                 }
-                .frame(maxHeight: 180)
+            }
+        )
+    }
+
+    private var colourText: String {
+        let hex = inForce.hex
+        let code = hex == "off" ? "light off" : "#\(hex.uppercased())"
+        guard let key else { return code }
+        guard lightConfig.apps[key] == nil else { return code }
+        return lightConfig.guess ? "\(code) (automatic)" : "\(code) (colour of Global default)"
+    }
+
+    // Changes the light section of the config; the file is written once the
+    // changes stop, since a colour being dragged sets many in a row.
+    private func change(_ edit: (inout LightConfig) -> Void) {
+        var config = lightConfig
+        edit(&config)
+        guard config != store.config.light else { return }
+        store.config.light = config
+        saveTask?.cancel()
+        saveTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            if !Task.isCancelled {
+                store.save(silent: true)
             }
         }
     }
 
-    // The colour set for a profile; until one is set, the colour it gets anyway.
-    private func appColour(_ key: String) -> Binding<Color> {
-        Binding(
-            get: {
-                let parts = profileKeyParts(key)
-                let hex = lightConfig.wrappedValue.apps[key]
-                    ?? store.lightColour(bundleID: parts.bundleID, title: parts.text).hex
-                return knobLightColor(hex: hex)
-            },
-            set: { lightConfig.wrappedValue.apps[key] = knobLightHex($0) }
-        )
+    // One send of the profile's colour, on a click.
+    private func show() {
+        let target = inForce
+        if target.hex == "off" {
+            if light.turnOff() {
+                KnobLightFollower.shared.noteManualSend("off")
+            }
+            return
+        }
+        let level = min(100, max(5, Int(brightness * target.factor + 0.5)))
+        if light.send(hex: target.hex, brightness: level, correctGreen: correctGreen) {
+            KnobLightFollower.shared.noteManualSend(
+                KnobLightFollower.signature(hex: target.hex, level: level, correctGreen: correctGreen)
+            )
+        }
     }
 }
 

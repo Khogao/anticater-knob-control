@@ -181,22 +181,28 @@ The first build signed this way is a new app once more: reset and grant one last
   items, so it opens and listens after you log in. It can also be removed under System
   Settings → General → Login Items. **Not yet run on a Mac.**
 - *Save config* writes `~/Library/Application Support/ANTICATER Knob Control/app-mapping.json`.
-- *Knob light…* sets one colour and a brightness for the whole knob over Bluetooth
-  (the vendor's colour command, the one the Windows and Linux apps send). Nothing is
-  sent until you click *Send to knob* or *Turn light off*: the knob keeps the colour
-  after losing power, so each send may be a write to its flash memory. macOS asks for
+- The *Knob light* card at the top of each profile is laid out like the *Knob lights*
+  card of the Windows settings page. For an app or a title rule it holds *Colour in this
+  app* (and *Use the automatic colour* to drop it); for *Global default* it holds the
+  colour for apps without their own, *Change the light when you switch apps*, the
+  brand-colour switch, the brightness and the green correction. The colour is one for
+  the whole knob, sent over Bluetooth with the vendor's colour command (the one the
+  Windows and Linux apps send). One difference from Windows, on purpose: nothing is
+  sent while you pick a colour. The knob keeps the colour after losing power, so each
+  send may be a write to its flash memory; a colour goes out on a click of *Show on the
+  knob* or *Turn light off*, or by itself when its app comes in front. macOS asks for
   Bluetooth access on the first send. A knob on USB or the 2.4G dongle is not handled,
-  and there are no effects on macOS. Tested with a knob over Bluetooth (macOS 15.8).
-- *Follow the app in front*, in the same sheet, sends the colour of the app in front:
-  the colour set for it or for one of its title rules in the list there, otherwise its
-  brand colour or one made from its bundle ID (or, with that switched off, the colour
-  chosen at the top). It is off by default. Every change of colour is one more send, so
-  a colour goes out only after the app has stayed in front for the delay (2 s unless
-  changed) and only when it differs from the last one, at most once every 10 s and 60
-  times an hour (`minInterval`, `maxPerHour` in the `light` section of the config).
-  These numbers are guesses, not measured values: how many writes the knob's flash
-  takes is not known. The diagnostic report counts the automatic sends.
-  **Not yet run on a Mac.**
+  and there are no effects on macOS. Sending a colour was tested with a knob over
+  Bluetooth (macOS 15.8); **the card itself has not yet been run on a Mac.**
+- *Change the light when you switch apps* sends the colour of the app in front: the
+  colour set for it or for one of its title rules, otherwise its brand colour or one
+  made from its bundle ID (or, with that switched off, the colour of *Global default*).
+  It is off by default. Every change of colour is one more send, so a colour goes out
+  only after the app has stayed in front for the wait (2 s unless changed) and only
+  when it differs from the last one, at most once every 10 s and 60 times an hour
+  (`minInterval`, `maxPerHour` in the `light` section of the config). These numbers are
+  guesses, not measured values: how many writes the knob's flash takes is not known.
+  The diagnostic report counts the automatic sends. **Not yet run on a Mac.**
 - Quit the vendor's ANTICATER app while using this one.
 
 ## Diagnostics
