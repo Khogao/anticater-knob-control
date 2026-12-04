@@ -147,6 +147,13 @@ tccutil reset Accessibility cc.codex.anticater-knob-control
 - *Quick templates* fill a profile for browsers, code editors, media, design and video
   timelines.
 - *Save config* writes `~/Library/Application Support/ANTICATER Knob Control/app-mapping.json`.
+- *Knob light…* sets one colour and a brightness for the whole knob over Bluetooth
+  (the vendor's colour command, the one the Windows and Linux apps send). Nothing is
+  sent until you click *Send to knob* or *Turn light off*: the knob keeps the colour
+  after losing power, so each send may be a write to its flash memory. macOS asks for
+  Bluetooth access on the first send. A knob on USB or the 2.4G dongle is not handled,
+  and there are no per-app colours or effects on macOS.
+  **Not yet confirmed with a knob on a Mac.**
 - Quit the vendor's ANTICATER app while using this one.
 
 ## Diagnostics
