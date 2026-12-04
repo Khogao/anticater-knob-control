@@ -184,13 +184,16 @@ The first build signed this way is a new app once more: reset and grant one last
 - The *Knob light* card at the top of each profile is laid out like the *Knob lights*
   card of the Windows settings page. For an app or a title rule it holds *Colour in this
   app* (and *Use the automatic colour* to drop it); for *Global default* it holds the
-  colour for apps without their own, *Change the light when you switch apps*, the
-  brand-colour switch, the brightness and the green correction. The colour is one for
+  colour for apps without their own (used only while the brand-colour switch is off),
+  *Change the light when you switch apps*, the brand-colour switch, the brightness and
+  the green correction. The Windows card has a green level in percent where this one
+  has a switch, and no wait setting. The colour is one for
   the whole knob, sent over Bluetooth with the vendor's colour command (the one the
   Windows and Linux apps send). One difference from Windows, on purpose: nothing is
   sent while you pick a colour. The knob keeps the colour after losing power, so each
   send may be a write to its flash memory; a colour goes out on a click of *Show on the
-  knob* or *Turn light off*, or by itself when its app comes in front. macOS asks for
+  knob* or *Turn light off* (clicks closer than two seconds are dropped), or by itself
+  with *Change the light when you switch apps* on, as described below. macOS asks for
   Bluetooth access on the first send. A knob on USB or the 2.4G dongle is not handled,
   and there are no effects on macOS. Sending a colour was tested with a knob over
   Bluetooth (macOS 15.8); **the card itself has not yet been run on a Mac.**

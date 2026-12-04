@@ -2019,7 +2019,10 @@ private struct ContentView: View {
     private var editor: some View {
         ScrollView {
             VStack(spacing: 14) {
+                // A new card for each profile, so a colour panel left open
+                // cannot go on to edit the profile selected next.
                 KnobLightCard(profile: store.selectedProfile)
+                    .id(store.selectedProfile)
                 ForEach(KnobInput.allCases) { input in
                     ActionEditorRow(
                         input: input,
@@ -3312,7 +3315,7 @@ private final class KnobLight: NSObject, ObservableObject, CBCentralManagerDeleg
 
     @Published private(set) var status = "Nothing sent yet"
     // True from a click until that command is written or has failed; the
-    // sheet's buttons are off meanwhile, so one click is one command.
+    // card's buttons are off meanwhile.
     @Published private(set) var isSending = false
 
     private let serviceID = CBUUID(string: "AE40")
@@ -3726,6 +3729,7 @@ private struct KnobLightCard: View {
     @AppStorage("knobLightBrightness") private var brightness = 45.0
     @AppStorage("knobLightCorrectGreen") private var correctGreen = true
     @State private var saveTask: Task<Void, Never>?
+    @State private var lastClick = -Double.infinity // uptime of the last click that sent
 
     // The profile's key in the config file; nil for the Global default.
     private var key: String? {
@@ -3750,26 +3754,35 @@ private struct KnobLightCard: View {
                     .font(.callout)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 10) {
                 if let key {
                     Button("Use the automatic colour") {
                         change { $0.apps[key] = nil }
                     }
                     .disabled(lightConfig.apps[key] == nil)
                 }
-                Spacer()
-                // No keyboard shortcut: a held key would repeat the command.
+                // No keyboard shortcut, and clicks closer than two seconds
+                // are dropped: a held key or a run of clicks must not turn
+                // into a run of commands.
                 Button("Show on the knob") {
-                    show()
+                    click { show() }
                 }
                 .disabled(light.isSending)
                 if key == nil {
                     Button("Turn light off") {
-                        if light.turnOff() {
-                            KnobLightFollower.shared.noteManualSend("off")
+                        click {
+                            if light.turnOff() {
+                                KnobLightFollower.shared.noteManualSend("off")
+                            }
                         }
                     }
                     .disabled(light.isSending)
                 }
+                Spacer(minLength: 0)
             }
 
             if key == nil {
@@ -3782,7 +3795,7 @@ private struct KnobLightCard: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Text("Nothing is sent while you pick a colour. The knob keeps its colour after losing power, so each send may be a write to its flash memory. Quit the vendor's ANTICATER app: it holds the light.")
+            Text("Nothing is sent while you pick a colour: a colour goes out when you click Show on the knob, or with the switch on Global default on, once its app has stayed in front. The knob keeps its colour after losing power, so each send may be a write to its flash memory. Quit the vendor's ANTICATER app: it holds the light.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -3791,9 +3804,26 @@ private struct KnobLightCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
         .onDisappear {
-            saveTask?.cancel()
-            store.save(silent: true)
+            flush()
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            flush()
+        }
+    }
+
+    // Writes a change still waiting for its save.
+    private func flush() {
+        guard saveTask != nil else { return }
+        saveTask?.cancel()
+        saveTask = nil
+        store.save(silent: true)
+    }
+
+    private func click(_ action: () -> Void) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastClick >= 2 else { return }
+        lastClick = now
+        action()
     }
 
     @ViewBuilder
@@ -3862,8 +3892,17 @@ private struct KnobLightCard: View {
     private var colourText: String {
         let hex = inForce.hex
         let code = hex == "off" ? "light off" : "#\(hex.uppercased())"
-        guard let key else { return code }
+        guard let key else {
+            return lightConfig.guess ? "\(code) (used only with the brand-colour switch below off)" : code
+        }
         guard lightConfig.apps[key] == nil else { return code }
+        // Not set here: a title rule takes the colour set for its app or for
+        // a shorter rule, before the automatic one.
+        let parts = profileKeyParts(key)
+        if let from = matchingProfileKey(in: lightConfig.apps.keys, bundleID: parts.bundleID, title: parts.text),
+           let set = lightConfig.apps[from], set.uppercased() == "OFF" || knobLightRGB(hex: set) != nil {
+            return "\(code) (set for \(from == parts.bundleID ? "the app" : "another title rule"))"
+        }
         return lightConfig.guess ? "\(code) (automatic)" : "\(code) (colour of Global default)"
     }
 
@@ -3878,6 +3917,7 @@ private struct KnobLightCard: View {
         saveTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 600_000_000)
             if !Task.isCancelled {
+                saveTask = nil
                 store.save(silent: true)
             }
         }
