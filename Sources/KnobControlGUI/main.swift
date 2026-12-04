@@ -99,11 +99,11 @@ private enum ModifierMode: String, CaseIterable, Identifiable, Codable {
         return "\(compactTitle) + \(base)"
     }
 
-    static func current() -> ModifierMode {
+    static func current(ignoringShift: Bool = false) -> ModifierMode {
         let flags = CGEventSource.flagsState(.combinedSessionState)
         var parts: [String] = []
         if flags.contains(.maskCommand) { parts.append("command") }
-        if flags.contains(.maskShift) { parts.append("shift") }
+        if flags.contains(.maskShift), !ignoringShift { parts.append("shift") }
         if flags.contains(.maskAlternate) { parts.append("option") }
         if flags.contains(.maskControl) { parts.append("control") }
         guard !parts.isEmpty else { return .none }
@@ -691,20 +691,20 @@ private final class KnobService: ObservableObject {
             let usage = IOHIDElementGetUsage(element)
             let intValue = IOHIDValueGetIntegerValue(value)
             let stamp = IOHIDValueGetTimeStamp(value)
-            let shiftHeldBefore = knobShiftDown
             let input = knobInput(page: page, usage: usage, intValue: intValue, timestamp: stamp)
-            let isF13Down = page == 0x0007 && usage == 0x0068 && intValue != 0
+            // Set for an F13 press only; see knobPendingF13.
+            let f13 = page == 0x0007 && usage == 0x0068 && intValue != 0 ? knobPendingF13?.direction : nil
 
             // The task runs after the rest of this report's values have been
             // delivered, so a Shift that follows F13 in the report is known.
             Task { @MainActor in
                 var resolved = input
-                if isF13Down {
-                    resolved = (shiftHeldBefore || knobShiftDownStamp == stamp) ? .pressRotateLeft : .pressRotateRight
+                if let f13 {
+                    resolved = f13.left ? .pressRotateLeft : .pressRotateRight
                 }
                 service.recordHIDEvent(page: page, usage: usage, intValue: intValue, input: resolved)
                 if let resolved {
-                    service.handle(resolved)
+                    service.handle(resolved, knobShift: f13?.left == true)
                 }
             }
         }, Unmanaged.passUnretained(self).toOpaque())
@@ -735,6 +735,8 @@ private final class KnobService: ObservableObject {
         }
 
         self.store = store
+        knobShiftDown = false // a release missed while not listening must not stick
+        knobPendingF13 = nil
         var manager = makeManager()
         self.manager = manager
 
@@ -890,10 +892,12 @@ private final class KnobService: ObservableObject {
         }
     }
 
-    private func handle(_ input: KnobInput) {
+    // knobShift: the input was the knob's Shift + F13. That Shift is the knob's,
+    // not the keyboard's, and must not select the Shift layer of the mappings.
+    private func handle(_ input: KnobInput, knobShift: Bool = false) {
         guard let store else { return }
         let app = currentAppContext()
-        let modifierMode = ModifierMode.current()
+        let modifierMode = ModifierMode.current(ignoringShift: knobShift)
         rememberExternalApp(app)
         recordInput(input, modifierMode: modifierMode)
 
@@ -3013,7 +3017,7 @@ private func knobLightCorrected(red: Int, green: Int, blue: Int) -> (red: Int, g
 
 private func knobLightRGB(hex: String) -> (red: Int, green: Int, blue: Int)? {
     let text = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
-    guard text.count == 6, let value = Int(text, radix: 16) else { return nil }
+    guard text.count == 6, text.allSatisfy(\.isHexDigit), let value = Int(text, radix: 16) else { return nil }
     return ((value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF)
 }
 
@@ -3027,6 +3031,9 @@ private final class KnobLight: NSObject, ObservableObject, CBCentralManagerDeleg
     static let shared = KnobLight()
 
     @Published private(set) var status = "Nothing sent yet"
+    // True from a click until that command is written or has failed; the
+    // sheet's buttons are off meanwhile, so one click is one command.
+    @Published private(set) var isSending = false
 
     private let serviceID = CBUUID(string: "AE40")
     private let characteristicID = CBUUID(string: "AE41")
@@ -3038,6 +3045,7 @@ private final class KnobLight: NSObject, ObservableObject, CBCentralManagerDeleg
     private var peripheral: CBPeripheral?
     private var characteristic: CBCharacteristic?
     private var pending: (data: Data, label: String)?
+    private var awaitingWriteResponse = false
     private var timeout: DispatchWorkItem?
 
     func send(hex: String, brightness: Int, correctGreen: Bool) {
@@ -3061,19 +3069,10 @@ private final class KnobLight: NSObject, ObservableObject, CBCentralManagerDeleg
     }
 
     private func queue(_ data: Data, label: String) {
+        guard !isSending else { return }
+        isSending = true
         pending = (data, label)
         status = "\(clock()) Sending \(label)…"
-        timeout?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            // A connect request never times out by itself.
-            if let peripheral = self.peripheral, peripheral.state == .connecting {
-                self.central?.cancelPeripheralConnection(peripheral)
-            }
-            self.fail("no answer from the knob after 10 s (is it connected over Bluetooth?)")
-        }
-        timeout = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: item)
 
         if central == nil {
             // The delegate is told the state right away; proceed() runs from there.
@@ -3089,7 +3088,9 @@ private final class KnobLight: NSObject, ObservableObject, CBCentralManagerDeleg
         case .poweredOn:
             break
         case .unknown, .resetting:
-            return // centralManagerDidUpdateState calls again
+            // centralManagerDidUpdateState calls again. No timeout yet: the
+            // state stays unknown while macOS asks for Bluetooth access.
+            return
         case .unauthorized:
             fail("Bluetooth access is off for this app (System Settings > Privacy & Security > Bluetooth)")
             return
@@ -3101,20 +3102,38 @@ private final class KnobLight: NSObject, ObservableObject, CBCentralManagerDeleg
             return
         }
 
-        if let peripheral, peripheral.state == .connected, characteristic != nil {
-            write()
+        if timeout == nil {
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                // A connect request never times out by itself, and a discovery
+                // that got no answer would leave the next send waiting too.
+                if let peripheral = self.peripheral, peripheral.state != .disconnected {
+                    self.central?.cancelPeripheralConnection(peripheral)
+                }
+                self.characteristic = nil
+                self.fail("no answer from the knob after 10 s (is it connected over Bluetooth?)")
+            }
+            timeout = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: item)
+        }
+
+        if let peripheral, peripheral.state == .connected {
+            if characteristic != nil {
+                write()
+            } else {
+                peripheral.discoverServices([serviceID])
+            }
             return
         }
 
         // The knob is already connected to macOS as a keyboard; this asks for
-        // that same connection instead of scanning.
+        // that same connection instead of scanning. Only a device named
+        // ANTICATER is written to, as on Windows and Linux.
         let named = { (p: CBPeripheral) in (p.name ?? "").uppercased().contains("ANTICATER") }
-        let withService = central.retrieveConnectedPeripherals(withServices: [serviceID])
-        let knob = withService.first(where: named)
-            ?? withService.first
+        let knob = central.retrieveConnectedPeripherals(withServices: [serviceID]).first(where: named)
             ?? central.retrieveConnectedPeripherals(withServices: [hidServiceID]).first(where: named)
         guard let knob else {
-            fail("knob not found (no connected Bluetooth device named ANTICATER or with service AE40)")
+            fail("knob not found (no connected Bluetooth device named ANTICATER)")
             return
         }
         characteristic = nil
@@ -3124,7 +3143,7 @@ private final class KnobLight: NSObject, ObservableObject, CBCentralManagerDeleg
     }
 
     private func write() {
-        guard let pending, let peripheral, let characteristic else { return }
+        guard let pending, !awaitingWriteResponse, let peripheral, let characteristic else { return }
         let type: CBCharacteristicWriteType
         if characteristic.properties.contains(.writeWithoutResponse) {
             type = .withoutResponse
@@ -3142,22 +3161,30 @@ private final class KnobLight: NSObject, ObservableObject, CBCentralManagerDeleg
         peripheral.writeValue(pending.data, for: characteristic, type: type)
         if type == .withoutResponse {
             finish()
+        } else {
+            awaitingWriteResponse = true // didWriteValueFor finishes
         }
     }
 
     private func finish() {
         guard let pending else { return }
-        timeout?.cancel()
         // "written", not "shown": the knob does not answer this command.
         status = "\(clock()) Written to the knob over Bluetooth: \(pending.label)"
-        self.pending = nil
+        clearPending()
+    }
+
+    private func clearPending() {
+        timeout?.cancel()
+        timeout = nil
+        pending = nil
+        awaitingWriteResponse = false
+        isSending = false
     }
 
     private func fail(_ reason: String) {
         guard let pending else { return }
-        timeout?.cancel()
         status = "\(clock()) Not sent (\(pending.label)): \(reason)"
-        self.pending = nil
+        clearPending()
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -3239,15 +3266,17 @@ private struct KnobLightSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack {
+                // No Return shortcut: a held key would repeat the command.
                 Button("Send to knob") {
                     colourHex = knobLightHex(colour)
                     light.send(hex: colourHex, brightness: Int(brightness), correctGreen: correctGreen)
                 }
-                .keyboardShortcut(.defaultAction)
+                .disabled(light.isSending)
 
                 Button("Turn light off") {
                     light.turnOff()
                 }
+                .disabled(light.isSending)
 
                 Spacer()
 
@@ -3281,16 +3310,22 @@ private var knobShiftDown = false
 
 // On the knob tested on a Mac (Bluetooth, 04/12/2026) the Shift of Shift + F13
 // is delivered after the F13 of the same report, so knobShiftDown is still
-// false when F13 arrives. Values of one report carry the same timestamp: this
-// is the timestamp of the last Shift press, and the HID callback compares it
-// with the F13's once the whole report is in.
-private var knobShiftDownStamp: UInt64 = 0
+// false when F13 arrives. Values of one report carry the same timestamp, so
+// each F13 press gets its own direction, which a Shift press with the same
+// timestamp turns to left. The HID callback hands that object to the task that
+// runs the action; several reports delivered in one go each keep their own.
+private final class KnobF13Direction {
+    var left: Bool
+    init(left: Bool) { self.left = left }
+}
+
+private var knobPendingF13: (stamp: UInt64, direction: KnobF13Direction)?
 
 private func knobInput(page: UInt32, usage: UInt32, intValue: Int, timestamp: UInt64 = 0) -> KnobInput? {
     if page == 0x0007, usage == 0x00e1 || usage == 0x00e5 { // left / right Shift of the knob
         knobShiftDown = intValue != 0
-        if knobShiftDown {
-            knobShiftDownStamp = timestamp
+        if knobShiftDown, let pending = knobPendingF13, pending.stamp == timestamp {
+            pending.direction.left = true
         }
         return nil
     }
@@ -3298,7 +3333,10 @@ private func knobInput(page: UInt32, usage: UInt32, intValue: Int, timestamp: UI
 
     switch page {
     case 0x0007:
-        return usage == 0x0068 ? (knobShiftDown ? .pressRotateLeft : .pressRotateRight) : nil // F13
+        guard usage == 0x0068 else { return nil } // F13
+        let direction = KnobF13Direction(left: knobShiftDown)
+        knobPendingF13 = (timestamp, direction)
+        return direction.left ? .pressRotateLeft : .pressRotateRight
     case 0x000c:
         switch usage {
         case 0x00e9: return .rotateRight
