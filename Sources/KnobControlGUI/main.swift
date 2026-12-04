@@ -3342,6 +3342,7 @@ private func knobInput(page: UInt32, usage: UInt32, intValue: Int, timestamp: UI
         case 0x00e9: return .rotateRight
         case 0x00ea: return .rotateLeft
         case 0x00e2: return .press
+        case 0x00cd: return .press // Play/Pause: what the knob tested on a Mac sends for a press
         case 0x006f: return .pressRotateRight
         case 0x0070: return .pressRotateLeft
         default: return nil
