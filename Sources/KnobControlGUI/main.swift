@@ -690,17 +690,23 @@ private final class KnobService: ObservableObject {
             let page = IOHIDElementGetUsagePage(element)
             let usage = IOHIDElementGetUsage(element)
             let intValue = IOHIDValueGetIntegerValue(value)
-            let input = knobInput(page: page, usage: usage, intValue: intValue)
+            let stamp = IOHIDValueGetTimeStamp(value)
+            let shiftHeldBefore = knobShiftDown
+            let input = knobInput(page: page, usage: usage, intValue: intValue, timestamp: stamp)
+            let isF13Down = page == 0x0007 && usage == 0x0068 && intValue != 0
 
+            // The task runs after the rest of this report's values have been
+            // delivered, so a Shift that follows F13 in the report is known.
             Task { @MainActor in
-                service.recordHIDEvent(page: page, usage: usage, intValue: intValue, input: input)
+                var resolved = input
+                if isF13Down {
+                    resolved = (shiftHeldBefore || knobShiftDownStamp == stamp) ? .pressRotateLeft : .pressRotateRight
+                }
+                service.recordHIDEvent(page: page, usage: usage, intValue: intValue, input: resolved)
+                if let resolved {
+                    service.handle(resolved)
+                }
             }
-
-            guard let input else {
-                return
-            }
-
-            Task { @MainActor in service.handle(input) }
         }, Unmanaged.passUnretained(self).toOpaque())
 
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
@@ -3273,9 +3279,19 @@ private struct KnobLightSheet: View {
 // keys. Only ever touched on the main run loop, where the HID callback runs.
 private var knobShiftDown = false
 
-private func knobInput(page: UInt32, usage: UInt32, intValue: Int) -> KnobInput? {
+// On the knob tested on a Mac (Bluetooth, 04/12/2026) the Shift of Shift + F13
+// is delivered after the F13 of the same report, so knobShiftDown is still
+// false when F13 arrives. Values of one report carry the same timestamp: this
+// is the timestamp of the last Shift press, and the HID callback compares it
+// with the F13's once the whole report is in.
+private var knobShiftDownStamp: UInt64 = 0
+
+private func knobInput(page: UInt32, usage: UInt32, intValue: Int, timestamp: UInt64 = 0) -> KnobInput? {
     if page == 0x0007, usage == 0x00e1 || usage == 0x00e5 { // left / right Shift of the knob
         knobShiftDown = intValue != 0
+        if knobShiftDown {
+            knobShiftDownStamp = timestamp
+        }
         return nil
     }
     guard intValue != 0 else { return nil }

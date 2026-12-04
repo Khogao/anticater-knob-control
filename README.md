@@ -141,7 +141,8 @@ tccutil reset Accessibility cc.codex.anticater-knob-control
   for Windows in the vendor's configuration app (hold + rotate right → F13, hold +
   rotate left → Shift + F13) keeps working here. The setting lives in the knob. The
   knob's F13 is dropped by the event tap so it reaches no other app.
-  **Not yet built or run on a Mac.**
+  Built and run on a Mac (macOS 15.8, Bluetooth): the knob sends the Shift after the
+  F13 of the same report, so the direction is decided once the whole report is in.
 - *Quick pick* on each gesture row assigns a common action in one click: media and
   brightness keys, zoom, scrolling, tabs, undo / redo, copy / paste, arrow keys.
 - *Quick templates* fill a profile for browsers, code editors, media, design and video
