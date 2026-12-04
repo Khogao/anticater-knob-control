@@ -59,6 +59,12 @@ if [[ -z "$SIGN_IDENTITY" ]]; then
       | head -n 1
   )"
 fi
+# A self-signed certificate made for this (see README, "Permissions"). It is
+# not trusted, so it is not among the valid identities listed above.
+LOCAL_IDENTITY="Anticater Knob Local"
+if [[ -z "$SIGN_IDENTITY" ]] && security find-identity -p codesigning 2>/dev/null | grep -q "\"$LOCAL_IDENTITY\""; then
+  SIGN_IDENTITY="$LOCAL_IDENTITY"
+fi
 
 if [[ -n "$SIGN_IDENTITY" ]]; then
   echo "signing with: $SIGN_IDENTITY" >&2

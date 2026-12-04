@@ -120,6 +120,26 @@ tccutil reset ListenEvent cc.codex.anticater-knob-control
 tccutil reset Accessibility cc.codex.anticater-knob-control
 ```
 
+To keep the permissions across rebuilds without an Apple Development certificate, make
+a self-signed code-signing certificate named `Anticater Knob Local` once. `build-gui.sh`
+signs with it when it is in the login keychain. Tested on macOS 15.8: a rebuilt app
+installed over the old one kept both permissions.
+
+```bash
+cd "$(mktemp -d)"
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -keyout k.pem -out c.pem \
+  -subj "/CN=Anticater Knob Local" \
+  -addext "basicConstraints=critical,CA:false" \
+  -addext "keyUsage=critical,digitalSignature" \
+  -addext "extendedKeyUsage=critical,codeSigning"
+# -legacy: without it, OpenSSL 3 writes a file `security import` rejects
+openssl pkcs12 -export -legacy -inkey k.pem -in c.pem -out c.p12 -passout pass:tmp
+security import c.p12 -k ~/Library/Keychains/login.keychain-db -P tmp -T /usr/bin/codesign
+rm k.pem c.pem c.p12
+```
+
+The first build signed this way is a new app once more: reset and grant one last time.
+
 ## Using it
 
 - The sidebar lists *Global default* and each configured app. *Discovered apps* lets
@@ -147,14 +167,29 @@ tccutil reset Accessibility cc.codex.anticater-knob-control
   brightness keys, zoom, scrolling, tabs, undo / redo, copy / paste, arrow keys.
 - *Quick templates* fill a profile for browsers, code editors, media, design and video
   timelines.
+- A *title rule* is a profile used only while the selected app's front window has some
+  text in its title. A browser window is titled after its tab, so a rule for Chrome,
+  Safari or Edge with the text `YouTube` applies on a YouTube tab only. Select the app,
+  type the text under the app list and click *Add title rule for selected app*. Gestures
+  the rule leaves at *no action* use the app's own profile. In the config file the key is
+  `bundle ID|text`, as in the Windows app.
+  **Not yet run on a Mac.**
+- The app starts listening when it opens, once Input Monitoring is allowed.
 - *Save config* writes `~/Library/Application Support/ANTICATER Knob Control/app-mapping.json`.
 - *Knob light…* sets one colour and a brightness for the whole knob over Bluetooth
   (the vendor's colour command, the one the Windows and Linux apps send). Nothing is
   sent until you click *Send to knob* or *Turn light off*: the knob keeps the colour
   after losing power, so each send may be a write to its flash memory. macOS asks for
   Bluetooth access on the first send. A knob on USB or the 2.4G dongle is not handled,
-  and there are no per-app colours or effects on macOS.
-  **Not yet confirmed with a knob on a Mac.**
+  and there are no effects on macOS. Tested with a knob over Bluetooth (macOS 15.8).
+- *Follow the app in front*, in the same sheet, sends the colour of the app in front:
+  the colour set for it or for one of its title rules in the list there, otherwise its
+  brand colour or one made from its bundle ID (or, with that switched off, the colour
+  chosen at the top). It is off by default. Every change of colour is one more send, so
+  a colour goes out only after the app has stayed in front for the delay (2 s unless
+  changed; a guess, not a measured value) and only when it differs from the last one.
+  The diagnostic report counts the automatic sends.
+  **Not yet run on a Mac.**
 - Quit the vendor's ANTICATER app while using this one.
 
 ## Diagnostics

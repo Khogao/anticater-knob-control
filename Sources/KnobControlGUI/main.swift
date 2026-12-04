@@ -163,9 +163,83 @@ private enum ActionTemplate: String, CaseIterable, Identifiable {
     }
 }
 
+// A key of "apps" is a bundle ID, or "bundle ID|text" for a profile used only
+// while the front window's title contains text (a browser tab: the window is
+// titled after its tab). Same form as the Windows app's "exe|text".
 private struct MappingConfig: Codable {
     var global: [String: ActionConfig]
     var apps: [String: [String: ActionConfig]]
+    var light: LightConfig? = nil
+}
+
+// The knob's light following the app in front. Off unless "auto" is set.
+private struct LightConfig: Codable, Equatable {
+    var auto = false
+    // Apps without a colour in "apps" get one made from their name; when off
+    // they get the colour chosen in the Knob light sheet.
+    var guess = true
+    // Seconds an app has to stay in front before its colour is sent. Each
+    // send may be a write to the knob's flash memory, so quick app switches
+    // are not followed. The default is a guess, not a measured value.
+    var delay = 2.0
+    // Profile key (see MappingConfig) to RRGGBB or "off".
+    var apps: [String: String] = [:]
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        auto = try container.decodeIfPresent(Bool.self, forKey: .auto) ?? false
+        guess = try container.decodeIfPresent(Bool.self, forKey: .guess) ?? true
+        delay = try container.decodeIfPresent(Double.self, forKey: .delay) ?? 2.0
+        apps = try container.decodeIfPresent([String: String].self, forKey: .apps) ?? [:]
+    }
+
+    var clampedDelay: Double { min(30, max(1, delay)) }
+}
+
+private func profileKeyParts(_ key: String) -> (bundleID: String, text: String?) {
+    guard let bar = key.firstIndex(of: "|") else { return (key, nil) }
+    return (String(key[..<bar]), String(key[key.index(after: bar)...]).trimmingCharacters(in: .whitespaces))
+}
+
+// The key that applies to an app and its front window's title: the title rule
+// with the longest matching text, otherwise the plain bundle ID if present.
+// titleRulesOnly leaves the plain key out.
+private func matchingProfileKey<Keys: Sequence>(in keys: Keys, bundleID: String, title: String?, titleRulesOnly: Bool = false) -> String? where Keys.Element == String {
+    let lowerTitle = title?.lowercased() ?? ""
+    var best: String?
+    var bestScore = -1
+    for key in keys {
+        let parts = profileKeyParts(key)
+        guard parts.bundleID == bundleID else { continue }
+        var score = 0
+        if let text = parts.text {
+            let wanted = text.lowercased()
+            guard !wanted.isEmpty, lowerTitle.contains(wanted) else { continue }
+            score = 1 + wanted.count
+        } else if titleRulesOnly {
+            continue
+        }
+        if score > bestScore || (score == bestScore && key < (best ?? key)) {
+            best = key
+            bestScore = score
+        }
+    }
+    return best
+}
+
+// Title of an app's focused window, through Accessibility (which the app
+// already needs). nil when it cannot be read.
+private func frontWindowTitle(pid: pid_t) -> String? {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.25) // a hung app must not hang the knob
+    var window: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &window) == .success,
+          let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+    var title: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title) == .success else { return nil }
+    return title as? String
 }
 
 private struct ActionConfig: Codable, Equatable {
@@ -215,6 +289,7 @@ private enum ProfileID: Hashable {
 private struct AppContext {
     let name: String
     let bundleID: String
+    var windowTitle: String? = nil // read only when the app has title rules
 }
 
 private struct ActionResolution {
@@ -387,12 +462,30 @@ private final class ConfigStore: ObservableObject {
         config.apps.keys.sorted()
     }
 
+    // Plain app profiles only: a title rule is not something to lock to.
     var configuredAppIDsWithActions: [String] {
         config.apps.keys
             .filter { bundleID in
-                config.apps[bundleID]?.values.contains { $0.isConfiguredAction } == true
+                profileKeyParts(bundleID).text == nil
+                    && config.apps[bundleID]?.values.contains { $0.isConfiguredAction } == true
             }
             .sorted()
+    }
+
+    // Whether the front window's title is needed for this app at all.
+    func hasTitleRules(bundleID: String) -> Bool {
+        let prefix = bundleID + "|"
+        return config.apps.keys.contains { $0.hasPrefix(prefix) }
+            || config.light?.apps.keys.contains { $0.hasPrefix(prefix) } == true
+    }
+
+    func addTitleRule(bundleID: String, text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("|") else {
+            status = "A title rule needs some text, without |"
+            return
+        }
+        addApp(bundleID: "\(bundleID)|\(trimmed)")
     }
 
     func title(for profile: ProfileID) -> String {
@@ -538,8 +631,20 @@ private final class ConfigStore: ObservableObject {
         return exampleURL
     }
 
-    func action(for input: KnobInput, modifierMode: ModifierMode, activeBundleID: String, activeAppName: String, lockedBundleID: String?) -> ActionResolution {
+    func action(for input: KnobInput, modifierMode: ModifierMode, activeBundleID: String, activeAppName: String, lockedBundleID: String?, windowTitle: String? = nil) -> ActionResolution {
         if let lockedBundleID, lockedBundleID == activeBundleID {
+            // A title rule first, for the gestures it sets; its other
+            // gestures go on to the app's own profile.
+            if let key = matchingProfileKey(in: config.apps.keys, bundleID: activeBundleID, title: windowTitle, titleRulesOnly: true),
+               let ruleActions = config.apps[key] {
+                let text = profileKeyParts(key).text ?? ""
+                if let action = ruleActions[modifierMode.mappingKey(for: input)], modifierMode != .none, action.isConfiguredAction {
+                    return ActionResolution(action: action, source: "\(activeAppName) “\(text)” · \(modifierMode.compactTitle)")
+                }
+                if let action = ruleActions[input.rawValue], action.isConfiguredAction {
+                    return ActionResolution(action: action, source: "\(activeAppName) “\(text)”")
+                }
+            }
             if let appActions = config.apps[activeBundleID] {
                 if let action = appActions[modifierMode.mappingKey(for: input)], modifierMode != .none {
                     return ActionResolution(action: action, source: "\(activeAppName) mapping · \(modifierMode.compactTitle)")
@@ -659,6 +764,13 @@ private final class KnobService: ObservableObject {
 
     func toggle(store: ConfigStore) {
         isRunning ? stop() : start(store: store)
+    }
+
+    // Called when the app opens. Only with Input Monitoring already allowed:
+    // start() would otherwise ask for it before the user has done anything.
+    func startAtLaunch(store: ConfigStore) {
+        guard !isRunning, hasInputMonitoringAccess() else { return }
+        start(store: store)
     }
 
     // Builds a manager matched to the knob with all callbacks registered and
@@ -911,7 +1023,8 @@ private final class KnobService: ObservableObject {
             modifierMode: modifierMode,
             activeBundleID: app.bundleID,
             activeAppName: app.name,
-            lockedBundleID: effectiveLockedBundleID(for: app)
+            lockedBundleID: effectiveLockedBundleID(for: app),
+            windowTitle: app.windowTitle
         )
         perform(input: input, modifierMode: modifierMode, app: app, resolution: resolution)
     }
@@ -931,7 +1044,8 @@ private final class KnobService: ObservableObject {
             modifierMode: .none,
             activeBundleID: app.bundleID,
             activeAppName: app.name,
-            lockedBundleID: effectiveLockedBundleID(for: app)
+            lockedBundleID: effectiveLockedBundleID(for: app),
+            windowTitle: app.windowTitle
         )
         pendingPressActions.append(PendingPressAction(date: now, app: app, resolution: resolution))
         pressSequenceCount = pendingPressActions.count
@@ -1142,6 +1256,8 @@ private final class KnobService: ObservableObject {
         lines.append("")
         lines.append("Knob light")
         lines.append("- \(KnobLight.shared.status)")
+        lines.append("- Follow the app in front: \(store.config.light?.auto == true ? "on, after \(store.config.light?.clampedDelay ?? 0) s" : "off")")
+        lines.append("- Sent automatically since the app started: \(KnobLightFollower.shared.sendCount)")
         lines.append("")
         lines.append("Input statistics")
         lines.append("- Raw events: \(rawEventCount)")
@@ -1199,10 +1315,14 @@ private final class KnobService: ObservableObject {
 
     private func currentAppContext() -> AppContext {
         let app = NSWorkspace.shared.frontmostApplication
-        return AppContext(
+        var context = AppContext(
             name: app?.localizedName ?? "unknown",
             bundleID: app?.bundleIdentifier ?? "unknown"
         )
+        if let app, store?.hasTitleRules(bundleID: context.bundleID) == true {
+            context.windowTitle = frontWindowTitle(pid: app.processIdentifier)
+        }
+        return context
     }
 
     private func effectiveLockedBundleID(for app: AppContext) -> String? {
@@ -1419,6 +1539,8 @@ private struct KnobControlApp: App {
                 .onAppear {
                     frontmost.start()
                     appCatalog.refresh()
+                    KnobLightFollower.shared.start(store: store)
+                    knobService.startAtLaunch(store: store)
                 }
         }
         .windowStyle(.titleBar)
@@ -1483,6 +1605,7 @@ private struct ContentView: View {
     @State private var selectedTemplate: ActionTemplate = .browser
     @State private var selectedModifierMode: ModifierMode = .none
     @State private var showLightSheet = false
+    @State private var newTitleText = ""
 
     var body: some View {
         NavigationSplitView {
@@ -1499,6 +1622,8 @@ private struct ContentView: View {
         }
         .sheet(isPresented: $showLightSheet) {
             KnobLightSheet()
+                .environmentObject(store)
+                .environmentObject(appCatalog)
         }
     }
 
@@ -1511,7 +1636,11 @@ private struct ContentView: View {
 
                 Section("Apps") {
                     ForEach(store.sortedAppIDs, id: \.self) { bundleID in
-                        ConfiguredAppRow(info: appCatalog.app(bundleID: bundleID), fallbackBundleID: bundleID)
+                        ConfiguredAppRow(
+                            info: appCatalog.app(bundleID: profileKeyParts(bundleID).bundleID),
+                            fallbackBundleID: profileKeyParts(bundleID).bundleID,
+                            titleText: profileKeyParts(bundleID).text
+                        )
                         .tag(ProfileID.app(bundleID))
                     }
                 }
@@ -1551,6 +1680,17 @@ private struct ContentView: View {
                         store.addCurrentApp()
                     }
                 }
+                // A profile for one browser tab or document: used only while
+                // the selected app's window title contains this text.
+                TextField("Window title contains (e.g. YouTube)", text: $newTitleText)
+                    .textFieldStyle(.roundedBorder)
+                Button("Add title rule for selected app") {
+                    if case .app(let key) = store.selectedProfile {
+                        store.addTitleRule(bundleID: profileKeyParts(key).bundleID, text: newTitleText)
+                        newTitleText = ""
+                    }
+                }
+                .disabled(!isAppSelected || newTitleText.trimmingCharacters(in: .whitespaces).isEmpty)
                 Button("Delete selected app", role: .destructive) {
                     store.deleteSelectedApp()
                 }
@@ -1788,14 +1928,23 @@ private struct ContentView: View {
         case .global:
             return "Global default"
         case .app(let bundleID):
-            return appCatalog.app(bundleID: bundleID)?.name ?? store.title(for: store.selectedProfile)
+            return profileDisplayName(bundleID, catalog: appCatalog)
         }
     }
+}
+
+@MainActor
+private func profileDisplayName(_ key: String, catalog: AppCatalog) -> String {
+    let parts = profileKeyParts(key)
+    let name = catalog.app(bundleID: parts.bundleID)?.name ?? parts.bundleID
+    guard let text = parts.text else { return name }
+    return "\(name) · title contains “\(text)”"
 }
 
 private struct ConfiguredAppRow: View {
     let info: AppInfo?
     let fallbackBundleID: String
+    var titleText: String? = nil
 
     var body: some View {
         HStack(spacing: 8) {
@@ -1804,9 +1953,11 @@ private struct ConfiguredAppRow: View {
                 Text(info?.name ?? fallbackBundleID)
                     .font(.system(size: 12, weight: .medium))
                     .lineLimit(1)
-                Text(info?.isRunning == true ? "Custom mapping · running" : "Custom mapping")
+                Text(titleText.map { "Title contains “\($0)”" }
+                    ?? (info?.isRunning == true ? "Custom mapping · running" : "Custom mapping"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
     }
@@ -3048,28 +3199,32 @@ private final class KnobLight: NSObject, ObservableObject, CBCentralManagerDeleg
     private var awaitingWriteResponse = false
     private var timeout: DispatchWorkItem?
 
-    func send(hex: String, brightness: Int, correctGreen: Bool) {
+    // Both return false when nothing was queued (bad colour, or a command is
+    // still on its way).
+    @discardableResult
+    func send(hex: String, brightness: Int, correctGreen: Bool) -> Bool {
         guard var rgb = knobLightRGB(hex: hex) else {
             status = "\(clock()) Bad colour: \(hex)"
-            return
+            return false
         }
         if correctGreen {
             rgb = knobLightCorrected(red: rgb.red, green: rgb.green, blue: rgb.blue)
         }
         let level = min(100, max(5, brightness))
         let sent = String(format: "%02X%02X%02X", rgb.red, rgb.green, rgb.blue)
-        queue(
+        return queue(
             knobLightPacket(red: rgb.red, green: rgb.green, blue: rgb.blue, brightness: level, on: true),
             label: "\(sent) at \(level)%"
         )
     }
 
-    func turnOff() {
+    @discardableResult
+    func turnOff() -> Bool {
         queue(knobLightPacket(red: 0, green: 0, blue: 0, brightness: 0, on: false), label: "off")
     }
 
-    private func queue(_ data: Data, label: String) {
-        guard !isSending else { return }
+    private func queue(_ data: Data, label: String) -> Bool {
+        guard !isSending else { return false }
         isSending = true
         pending = (data, label)
         status = "\(clock()) Sending \(label)…"
@@ -3080,6 +3235,7 @@ private final class KnobLight: NSObject, ObservableObject, CBCentralManagerDeleg
         } else {
             proceed()
         }
+        return true
     }
 
     private func proceed() {
@@ -3230,8 +3386,170 @@ private final class KnobLight: NSObject, ObservableObject, CBCentralManagerDeleg
     }
 }
 
+// MARK: - Knob light following the app in front
+//
+// Colours the knob's eyes know these apps by, by bundle ID. Same idea as
+// brandColours in windows/led_windows.go.
+private let knobLightBrandColours: [String: String] = [
+    "com.google.Chrome": "FF0000", "com.microsoft.edgemac": "00A7E1", "com.apple.Safari": "0A84FF",
+    "org.mozilla.firefox": "FF7139", "com.brave.Browser": "FB542B",
+    "com.microsoft.Word": "2B579A", "com.microsoft.Excel": "217346", "com.microsoft.Powerpoint": "D24726",
+    "com.microsoft.Outlook": "0078D4", "com.microsoft.onenote.mac": "7719AA", "com.microsoft.teams2": "6264A7",
+    "com.microsoft.VSCode": "007ACC", "com.apple.dt.Xcode": "1575F9", "com.apple.Terminal": "FFFFFF",
+    "com.tinyspeck.slackmacgap": "4A154B", "com.hnc.Discord": "5865F2", "us.zoom.xos": "2D8CFF",
+    "ru.keepcoder.Telegram": "26A5E4", "net.whatsapp.WhatsApp": "25D366",
+    "com.spotify.client": "1DB954", "com.apple.Music": "FA243C", "org.videolan.vlc": "FF8800",
+    "com.figma.Desktop": "A259FF", "com.adobe.Photoshop": "31A8FF", "com.adobe.illustrator": "FF9A00",
+    "md.obsidian": "7C3AED", "notion.id": "FFFFFF",
+    "com.anthropic.claudefordesktop": "D97757", "com.openai.chat": "10A37F"
+]
+
+private func knobLightHSV(hue: Double, saturation: Double, value: Double) -> (Int, Int, Int) {
+    let c = value * saturation
+    let x = c * (1 - abs((hue / 60).truncatingRemainder(dividingBy: 2) - 1))
+    let m = value - c
+    var r = 0.0, g = 0.0, b = 0.0
+    switch hue {
+    case ..<60: (r, g) = (c, x)
+    case ..<120: (r, g) = (x, c)
+    case ..<180: (g, b) = (c, x)
+    case ..<240: (g, b) = (x, c)
+    case ..<300: (r, b) = (x, c)
+    default: (r, b) = (c, x)
+    }
+    return (Int((r + m) * 255), Int((g + m) * 255), Int((b + m) * 255))
+}
+
+// A colour the knob can show for a brand colour, and a brightness factor:
+// vivid() of the Windows app. Muted colours wash out on the knob, so the hue
+// is kept, the depth held between 65 % and full, and how dark the brand
+// colour is goes into the brightness instead. Greens with blue in them show
+// as turquoise, so they become pure green. Grey and white stay as they are.
+private func knobLightVivid(hex: String) -> (hex: String, factor: Double) {
+    guard let rgb = knobLightRGB(hex: hex) else { return (hex, 1) }
+    let highest = max(rgb.red, rgb.green, rgb.blue)
+    let lowest = min(rgb.red, rgb.green, rgb.blue)
+    guard highest - lowest >= 24 else { return (hex.uppercased(), 1) }
+    let d = Double(highest - lowest)
+    var hue: Double
+    if highest == rgb.red {
+        hue = (Double(rgb.green - rgb.blue) / d + 6).truncatingRemainder(dividingBy: 6) * 60
+    } else if highest == rgb.green {
+        hue = (Double(rgb.blue - rgb.red) / d + 2) * 60
+    } else {
+        hue = (Double(rgb.red - rgb.green) / d + 4) * 60
+    }
+    if hue >= 90, hue <= 165 {
+        hue = 120
+    }
+    let out = knobLightHSV(hue: hue, saturation: 0.65 + 0.35 * d / Double(highest), value: 1)
+    return (String(format: "%02X%02X%02X", out.0, out.1, out.2), 0.35 + 0.65 * Double(highest) / 255)
+}
+
+// The colour an app gets when none is set for it: its brand colour if it is a
+// well-known app, otherwise a hue, depth and brightness made from a hash of
+// its bundle ID, the same every time. autoColour() of the Windows app.
+private func knobLightAutoColour(bundleID: String) -> (hex: String, factor: Double) {
+    if let brand = knobLightBrandColours[bundleID] {
+        return knobLightVivid(hex: brand)
+    }
+    var hash: UInt32 = 2166136261
+    for byte in bundleID.lowercased().utf8 {
+        hash = (hash ^ UInt32(byte)) &* 16777619
+    }
+    let saturation = 0.7 + 0.3 * Double((hash >> 9) % 7) / 6
+    let out = knobLightHSV(hue: Double(hash % 360), saturation: saturation, value: 1)
+    return (String(format: "%02X%02X%02X", out.0, out.1, out.2), 0.4 + 0.6 * Double((hash >> 17) % 7) / 6)
+}
+
+// What the Knob light sheet stores outside the config file.
+private enum KnobLightDefaults {
+    static var colourHex: String { UserDefaults.standard.string(forKey: "knobLightColour") ?? "FF9124" }
+    static var brightness: Double { UserDefaults.standard.object(forKey: "knobLightBrightness") as? Double ?? 45 }
+    static var correctGreen: Bool { UserDefaults.standard.object(forKey: "knobLightCorrectGreen") as? Bool ?? true }
+}
+
+extension ConfigStore {
+    // The colour for an app and its window title: (RRGGBB or "off", brightness
+    // factor). Set colours come first, title rules before the app's own.
+    func lightColour(bundleID: String, title: String?) -> (hex: String, factor: Double) {
+        let light = config.light ?? LightConfig()
+        if let key = matchingProfileKey(in: light.apps.keys, bundleID: bundleID, title: title),
+           let colour = light.apps[key] {
+            return (colour.uppercased() == "OFF" ? "off" : colour.uppercased(), 1)
+        }
+        return light.guess ? knobLightAutoColour(bundleID: bundleID) : (KnobLightDefaults.colourHex, 1)
+    }
+}
+
+// Sends the colour of the app in front once that app has stayed in front for
+// the configured delay, and only when the colour differs from the last one
+// sent. Nothing is sent while this app itself is in front, so choosing colours
+// in the sheet sends nothing.
+@MainActor
+private final class KnobLightFollower {
+    static let shared = KnobLightFollower()
+
+    private(set) var sendCount = 0
+    private weak var store: ConfigStore?
+    private var timer: Timer?
+    private var candidate: String?
+    private var candidateSince = Date()
+    private var lastSent: String?
+
+    func start(store: ConfigStore) {
+        self.store = store
+        guard timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+    }
+
+    // A colour sent by hand stays until the app in front changes colour.
+    func noteManualSend() {
+        lastSent = candidate
+    }
+
+    private func tick() {
+        guard let store, let light = store.config.light, light.auto else {
+            candidate = nil
+            lastSent = nil
+            return
+        }
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              let bundleID = app.bundleIdentifier,
+              bundleID != Bundle.main.bundleIdentifier else { return }
+
+        let title = store.hasTitleRules(bundleID: bundleID) ? frontWindowTitle(pid: app.processIdentifier) : nil
+        let colour = store.lightColour(bundleID: bundleID, title: title)
+        let level = min(100, max(5, Int(KnobLightDefaults.brightness * colour.factor + 0.5)))
+        let correctGreen = KnobLightDefaults.correctGreen
+        let wanted = colour.hex == "off" ? "off" : "\(colour.hex) \(level) \(correctGreen)"
+
+        if wanted != candidate {
+            candidate = wanted
+            candidateSince = Date()
+            return
+        }
+        guard wanted != lastSent,
+              Date().timeIntervalSince(candidateSince) >= light.clampedDelay else { return }
+
+        let queued = colour.hex == "off"
+            ? KnobLight.shared.turnOff()
+            : KnobLight.shared.send(hex: colour.hex, brightness: level, correctGreen: correctGreen)
+        if queued {
+            // Also when the write then fails: the knob being away must not
+            // turn into a retry every half second.
+            lastSent = wanted
+            sendCount += 1
+        }
+    }
+}
+
 private struct KnobLightSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: ConfigStore
+    @EnvironmentObject private var appCatalog: AppCatalog
     @ObservedObject private var light = KnobLight.shared
     @AppStorage("knobLightColour") private var colourHex = "FF9124"
     @AppStorage("knobLightBrightness") private var brightness = 45.0
@@ -3265,16 +3583,24 @@ private struct KnobLightSheet: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
 
+            Divider()
+
+            followSection
+
             HStack {
                 // No Return shortcut: a held key would repeat the command.
                 Button("Send to knob") {
                     colourHex = knobLightHex(colour)
-                    light.send(hex: colourHex, brightness: Int(brightness), correctGreen: correctGreen)
+                    if light.send(hex: colourHex, brightness: Int(brightness), correctGreen: correctGreen) {
+                        KnobLightFollower.shared.noteManualSend()
+                    }
                 }
                 .disabled(light.isSending)
 
                 Button("Turn light off") {
-                    light.turnOff()
+                    if light.turnOff() {
+                        KnobLightFollower.shared.noteManualSend()
+                    }
                 }
                 .disabled(light.isSending)
 
@@ -3287,18 +3613,88 @@ private struct KnobLightSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 440)
+        .frame(width: 480)
         .onAppear {
-            if let rgb = knobLightRGB(hex: colourHex) {
-                colour = Color(
-                    .sRGB,
-                    red: Double(rgb.red) / 255,
-                    green: Double(rgb.green) / 255,
-                    blue: Double(rgb.blue) / 255
-                )
+            colour = knobLightColor(hex: colourHex)
+        }
+        .onDisappear {
+            colourHex = knobLightHex(colour)
+            store.save(silent: true) // colours picked below are kept in memory until here
+        }
+    }
+
+    private var lightConfig: Binding<LightConfig> {
+        Binding(
+            get: { store.config.light ?? LightConfig() },
+            set: { store.config.light = $0 }
+        )
+    }
+
+    @ViewBuilder
+    private var followSection: some View {
+        Toggle("Follow the app in front", isOn: lightConfig.auto)
+
+        if lightConfig.wrappedValue.auto {
+            Text("Each change of colour is one more send, so one more possible write to the knob's flash memory. A colour is sent only after an app has stayed in front for the delay, and not at all while this window is in front.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Stepper(
+                "Delay: \(Int(lightConfig.wrappedValue.clampedDelay)) s",
+                value: lightConfig.delay,
+                in: 1...30,
+                step: 1
+            )
+
+            Toggle("Apps without a colour get one of their own", isOn: lightConfig.guess)
+
+            if store.sortedAppIDs.isEmpty {
+                Text("Add an app in the sidebar to give it a colour.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(store.sortedAppIDs, id: \.self) { key in
+                            HStack {
+                                Text(profileDisplayName(key, catalog: appCatalog))
+                                    .lineLimit(1)
+                                Spacer()
+                                if lightConfig.wrappedValue.apps[key] != nil {
+                                    Button("Clear") {
+                                        lightConfig.wrappedValue.apps[key] = nil
+                                    }
+                                    .controlSize(.small)
+                                }
+                                ColorPicker("", selection: appColour(key), supportsOpacity: false)
+                                    .labelsHidden()
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 180)
             }
         }
     }
+
+    // The colour set for a profile; until one is set, the colour it gets anyway.
+    private func appColour(_ key: String) -> Binding<Color> {
+        Binding(
+            get: {
+                let parts = profileKeyParts(key)
+                let hex = lightConfig.wrappedValue.apps[key]
+                    ?? store.lightColour(bundleID: parts.bundleID, title: parts.text).hex
+                return knobLightColor(hex: hex)
+            },
+            set: { lightConfig.wrappedValue.apps[key] = knobLightHex($0) }
+        )
+    }
+}
+
+private func knobLightColor(hex: String) -> Color {
+    guard let rgb = knobLightRGB(hex: hex) else { return .black } // "off"
+    return Color(.sRGB, red: Double(rgb.red) / 255, green: Double(rgb.green) / 255, blue: Double(rgb.blue) / 255)
 }
 
 // The knob's hold + turn can be reassigned in the vendor's configuration app to
