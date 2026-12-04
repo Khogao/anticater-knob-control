@@ -171,6 +171,21 @@ private struct MappingConfig: Codable {
     var global: [String: ActionConfig]
     var apps: [String: [String: ActionConfig]]
     var light: LightConfig? = nil
+
+    init(global: [String: ActionConfig], apps: [String: [String: ActionConfig]], light: LightConfig? = nil) {
+        self.global = global
+        self.apps = apps
+        self.light = light
+    }
+
+    // A "light" section that cannot be read is dropped, not an error: a
+    // config that fails to load is replaced by the defaults, mappings and all.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        global = try container.decode([String: ActionConfig].self, forKey: .global)
+        apps = try container.decode([String: [String: ActionConfig]].self, forKey: .apps)
+        light = try? container.decodeIfPresent(LightConfig.self, forKey: .light)
+    }
 }
 
 // The knob's light following the app in front. Off unless "auto" is set.
@@ -183,20 +198,30 @@ private struct LightConfig: Codable, Equatable {
     // send may be a write to the knob's flash memory, so quick app switches
     // are not followed. The default is a guess, not a measured value.
     var delay = 2.0
+    // Two more brakes on automatic sends, for a colour that keeps changing by
+    // itself (a tab whose title blinks): seconds between two sends, and sends
+    // per hour. Both defaults are guesses too.
+    var minInterval = 10.0
+    var maxPerHour = 60
     // Profile key (see MappingConfig) to RRGGBB or "off".
     var apps: [String: String] = [:]
 
     init() {}
 
+    // A missing or mistyped field keeps its default.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        auto = try container.decodeIfPresent(Bool.self, forKey: .auto) ?? false
-        guess = try container.decodeIfPresent(Bool.self, forKey: .guess) ?? true
-        delay = try container.decodeIfPresent(Double.self, forKey: .delay) ?? 2.0
-        apps = try container.decodeIfPresent([String: String].self, forKey: .apps) ?? [:]
+        auto = (try? container.decodeIfPresent(Bool.self, forKey: .auto)) ?? false
+        guess = (try? container.decodeIfPresent(Bool.self, forKey: .guess)) ?? true
+        delay = (try? container.decodeIfPresent(Double.self, forKey: .delay)) ?? 2.0
+        minInterval = (try? container.decodeIfPresent(Double.self, forKey: .minInterval)) ?? 10.0
+        maxPerHour = (try? container.decodeIfPresent(Int.self, forKey: .maxPerHour)) ?? 60
+        apps = (try? container.decodeIfPresent([String: String].self, forKey: .apps)) ?? [:]
     }
 
     var clampedDelay: Double { min(30, max(1, delay)) }
+    var clampedMinInterval: Double { min(600, max(5, minInterval)) }
+    var clampedMaxPerHour: Int { min(600, max(1, maxPerHour)) }
 }
 
 private func profileKeyParts(_ key: String) -> (bundleID: String, text: String?) {
@@ -232,14 +257,31 @@ private func matchingProfileKey<Keys: Sequence>(in keys: Keys, bundleID: String,
 
 // Title of an app's focused window, through Accessibility (which the app
 // already needs). nil when it cannot be read.
+// The answer is reused for 0.3 s: turning the knob gives many events a second,
+// and each read is two round trips to the other app. Main thread only.
+private var frontWindowTitleCache: (pid: pid_t, at: Date, title: String?)?
+
 private func frontWindowTitle(pid: pid_t) -> String? {
+    if let cached = frontWindowTitleCache, cached.pid == pid, abs(cached.at.timeIntervalSinceNow) < 0.3 {
+        return cached.title
+    }
+    let title = readFrontWindowTitle(pid: pid)
+    frontWindowTitleCache = (pid, Date(), title)
+    return title
+}
+
+private func readFrontWindowTitle(pid: pid_t) -> String? {
+    // A hung app must not hang the knob: a quarter of a second per call, set
+    // on each element since the timeout belongs to the element.
     let app = AXUIElementCreateApplication(pid)
-    AXUIElementSetMessagingTimeout(app, 0.25) // a hung app must not hang the knob
-    var window: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &window) == .success,
-          let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    var focused: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &focused) == .success,
+          let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+    let window = focused as! AXUIElement
+    AXUIElementSetMessagingTimeout(window, 0.25)
     var title: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title) == .success else { return nil }
+    guard AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title) == .success else { return nil }
     return title as? String
 }
 
@@ -473,6 +515,14 @@ private final class ConfigStore: ObservableObject {
             .sorted()
     }
 
+    // Whether the app has anything of its own: a profile, or a title rule,
+    // with at least one action.
+    func hasConfiguredProfile(bundleID: String) -> Bool {
+        config.apps.contains { key, actions in
+            profileKeyParts(key).bundleID == bundleID && actions.values.contains { $0.isConfiguredAction }
+        }
+    }
+
     // Whether the front window's title is needed for this app at all.
     func hasTitleRules(bundleID: String) -> Bool {
         let prefix = bundleID + "|"
@@ -506,7 +556,13 @@ private final class ConfigStore: ObservableObject {
                 case .global:
                     return self.config.global[key] ?? ActionConfig.empty()
                 case .app(let bundleID):
-                    return self.config.apps[bundleID]?[key] ?? self.config.global[key] ?? ActionConfig.empty()
+                    // What is unset shows what would run instead; for a title
+                    // rule that is the app's own profile first.
+                    let parts = profileKeyParts(bundleID)
+                    return self.config.apps[bundleID]?[key]
+                        ?? (parts.text == nil ? nil : self.config.apps[parts.bundleID]?[key])
+                        ?? self.config.global[key]
+                        ?? ActionConfig.empty()
                 }
             },
             set: { newValue in
@@ -585,6 +641,7 @@ private final class ConfigStore: ObservableObject {
     func deleteSelectedApp() {
         guard case .app(let bundleID) = selectedProfile else { return }
         config.apps.removeValue(forKey: bundleID)
+        config.light?.apps.removeValue(forKey: bundleID) // its colour has no row left to clear it from
         selectedProfile = .global
         status = "Deleted \(bundleID)"
         save(silent: true)
@@ -751,7 +808,7 @@ private final class KnobService: ObservableObject {
             return "Global default"
         }
         if autoSwitch {
-            let hasMapping = store?.configuredAppIDsWithActions.contains(frontmostBundleID) == true
+            let hasMapping = store?.hasConfiguredProfile(bundleID: frontmostBundleID) == true
             return hasMapping ? "\(frontmostName) mapping" : "Global default"
         }
         guard let lockedBundleID else {
@@ -1265,7 +1322,7 @@ private final class KnobService: ObservableObject {
         lines.append("Knob light")
         lines.append("- \(KnobLight.shared.status)")
         lines.append("- Follow the app in front: \(store.config.light?.auto == true ? "on, after \(store.config.light?.clampedDelay ?? 0) s" : "off")")
-        lines.append("- Sent automatically since the app started: \(KnobLightFollower.shared.sendCount)")
+        lines.append("- Sent automatically since the app started: \(KnobLightFollower.shared.sendCount), held back by the limits: \(KnobLightFollower.shared.heldBack)")
         lines.append("")
         lines.append("Input statistics")
         lines.append("- Raw events: \(rawEventCount)")
@@ -3526,8 +3583,13 @@ extension ConfigStore {
     func lightColour(bundleID: String, title: String?) -> (hex: String, factor: Double) {
         let light = config.light ?? LightConfig()
         if let key = matchingProfileKey(in: light.apps.keys, bundleID: bundleID, title: title),
-           let colour = light.apps[key] {
-            return (colour.uppercased() == "OFF" ? "off" : colour.uppercased(), 1)
+           let colour = light.apps[key]?.uppercased() {
+            if colour == "OFF" {
+                return ("off", 1)
+            }
+            if knobLightRGB(hex: colour) != nil { // anything else typed into the file counts as not set
+                return (colour.hasPrefix("#") ? String(colour.dropFirst()) : colour, 1)
+            }
         }
         return light.guess ? knobLightAutoColour(bundleID: bundleID) : (KnobLightDefaults.colourHex, 1)
     }
@@ -3536,17 +3598,28 @@ extension ConfigStore {
 // Sends the colour of the app in front once that app has stayed in front for
 // the configured delay, and only when the colour differs from the last one
 // sent. Nothing is sent while this app itself is in front, so choosing colours
-// in the sheet sends nothing.
+// in the sheet sends nothing. Every automatic send is one more possible write
+// to the knob's flash, so there are two more brakes (LightConfig.minInterval,
+// maxPerHour), and the last colour sent is remembered across launches.
 @MainActor
 private final class KnobLightFollower {
     static let shared = KnobLightFollower()
 
     private(set) var sendCount = 0
+    private(set) var heldBack = 0 // sends the two brakes refused
     private weak var store: ConfigStore?
     private var timer: Timer?
     private var candidate: String?
-    private var candidateSince = Date()
-    private var lastSent: String?
+    private var candidateSince = ProcessInfo.processInfo.systemUptime
+    private var sendTimes: [TimeInterval] = [] // uptime of the automatic sends of the last hour
+    private var lastSent: String? = UserDefaults.standard.string(forKey: "knobLightLastSent") {
+        didSet { UserDefaults.standard.set(lastSent, forKey: "knobLightLastSent") }
+    }
+
+    // What is compared to decide whether the knob already shows a colour.
+    static func signature(hex: String, level: Int, correctGreen: Bool) -> String {
+        hex == "off" ? "off" : "\(hex.uppercased()) \(level) \(correctGreen)"
+    }
 
     func start(store: ConfigStore) {
         self.store = store
@@ -3556,42 +3629,62 @@ private final class KnobLightFollower {
         }
     }
 
-    // A colour sent by hand stays until the app in front changes colour.
-    func noteManualSend() {
-        lastSent = candidate
+    // A colour sent by hand: it stays until the app in front calls for a
+    // different one.
+    func noteManualSend(_ signature: String) {
+        lastSent = signature
     }
 
     private func tick() {
         guard let store, let light = store.config.light, light.auto else {
             candidate = nil
-            lastSent = nil
             return
         }
+        // This app, the lock screen and the screen saver keep the colour, and
+        // time spent in them does not count towards the delay.
         guard let app = NSWorkspace.shared.frontmostApplication,
               let bundleID = app.bundleIdentifier,
-              bundleID != Bundle.main.bundleIdentifier else { return }
+              bundleID != Bundle.main.bundleIdentifier,
+              bundleID != "com.apple.loginwindow",
+              bundleID != "com.apple.ScreenSaver.Engine" else {
+            candidate = nil
+            return
+        }
 
         let title = store.hasTitleRules(bundleID: bundleID) ? frontWindowTitle(pid: app.processIdentifier) : nil
         let colour = store.lightColour(bundleID: bundleID, title: title)
         let level = min(100, max(5, Int(KnobLightDefaults.brightness * colour.factor + 0.5)))
         let correctGreen = KnobLightDefaults.correctGreen
-        let wanted = colour.hex == "off" ? "off" : "\(colour.hex) \(level) \(correctGreen)"
+        let wanted = Self.signature(hex: colour.hex, level: level, correctGreen: correctGreen)
+        let now = ProcessInfo.processInfo.systemUptime
 
         if wanted != candidate {
             candidate = wanted
-            candidateSince = Date()
+            candidateSince = now
             return
         }
         guard wanted != lastSent,
-              Date().timeIntervalSince(candidateSince) >= light.clampedDelay else { return }
+              now - candidateSince >= light.clampedDelay,
+              !KnobLight.shared.isSending else { return }
+
+        sendTimes.removeAll { now - $0 > 3600 }
+        if let last = sendTimes.last, now - last < light.clampedMinInterval {
+            return // tried again on a later tick, if still wanted
+        }
+        guard sendTimes.count < light.clampedMaxPerHour else {
+            heldBack += 1
+            candidateSince = now // look again after another delay, not every tick
+            return
+        }
 
         let queued = colour.hex == "off"
             ? KnobLight.shared.turnOff()
             : KnobLight.shared.send(hex: colour.hex, brightness: level, correctGreen: correctGreen)
+        // Marked as sent whatever happened: neither a knob that is away nor a
+        // colour that cannot be sent may turn into a try every half second.
+        lastSent = wanted
         if queued {
-            // Also when the write then fails: the knob being away must not
-            // turn into a retry every half second.
-            lastSent = wanted
+            sendTimes.append(now)
             sendCount += 1
         }
     }
@@ -3643,14 +3736,18 @@ private struct KnobLightSheet: View {
                 Button("Send to knob") {
                     colourHex = knobLightHex(colour)
                     if light.send(hex: colourHex, brightness: Int(brightness), correctGreen: correctGreen) {
-                        KnobLightFollower.shared.noteManualSend()
+                        KnobLightFollower.shared.noteManualSend(KnobLightFollower.signature(
+                            hex: colourHex,
+                            level: min(100, max(5, Int(brightness))),
+                            correctGreen: correctGreen
+                        ))
                     }
                 }
                 .disabled(light.isSending)
 
                 Button("Turn light off") {
                     if light.turnOff() {
-                        KnobLightFollower.shared.noteManualSend()
+                        KnobLightFollower.shared.noteManualSend("off")
                     }
                 }
                 .disabled(light.isSending)
@@ -3669,7 +3766,6 @@ private struct KnobLightSheet: View {
             colour = knobLightColor(hex: colourHex)
         }
         .onDisappear {
-            colourHex = knobLightHex(colour)
             store.save(silent: true) // colours picked below are kept in memory until here
         }
     }
@@ -3686,14 +3782,17 @@ private struct KnobLightSheet: View {
         Toggle("Follow the app in front", isOn: lightConfig.auto)
 
         if lightConfig.wrappedValue.auto {
-            Text("Each change of colour is one more send, so one more possible write to the knob's flash memory. A colour is sent only after an app has stayed in front for the delay, and not at all while this window is in front.")
+            Text("Each change of colour is one more send, so one more possible write to the knob's flash memory. A colour is sent only after an app has stayed in front for the delay, not at all while this window is in front, and at most once every \(Int(lightConfig.wrappedValue.clampedMinInterval)) s and \(lightConfig.wrappedValue.clampedMaxPerHour) times an hour.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             Stepper(
-                "Delay: \(Int(lightConfig.wrappedValue.clampedDelay)) s",
-                value: lightConfig.delay,
+                "Delay: \(Int(lightConfig.wrappedValue.clampedDelay.rounded())) s",
+                value: Binding(
+                    get: { lightConfig.wrappedValue.clampedDelay.rounded() },
+                    set: { lightConfig.wrappedValue.delay = $0 }
+                ),
                 in: 1...30,
                 step: 1
             )

@@ -121,7 +121,8 @@ tccutil reset Accessibility cc.codex.anticater-knob-control
 ```
 
 To keep the permissions across rebuilds without an Apple Development certificate, make
-a self-signed code-signing certificate named `Anticater Knob Local` once. `build-gui.sh`
+a self-signed code-signing certificate named `Anticater Knob Local`, once only (two
+certificates of that name make `codesign` refuse to choose). `build-gui.sh`
 signs with it when it is in the login keychain. Tested on macOS 15.8: a rebuilt app
 installed over the old one kept both permissions.
 
@@ -132,7 +133,8 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -keyout k.pem -out c.pem \
   -addext "basicConstraints=critical,CA:false" \
   -addext "keyUsage=critical,digitalSignature" \
   -addext "extendedKeyUsage=critical,codeSigning"
-# -legacy: without it, OpenSSL 3 writes a file `security import` rejects
+# Made with Homebrew's OpenSSL 3. -legacy: without it, the file is one `security import`
+# rejects. macOS's own /usr/bin/openssl (LibreSSL) has no -legacy and was not tried.
 openssl pkcs12 -export -legacy -inkey k.pem -in c.pem -out c.p12 -passout pass:tmp
 security import c.p12 -k ~/Library/Keychains/login.keychain-db -P tmp -T /usr/bin/codesign
 rm k.pem c.pem c.p12
@@ -190,8 +192,10 @@ The first build signed this way is a new app once more: reset and grant one last
   brand colour or one made from its bundle ID (or, with that switched off, the colour
   chosen at the top). It is off by default. Every change of colour is one more send, so
   a colour goes out only after the app has stayed in front for the delay (2 s unless
-  changed; a guess, not a measured value) and only when it differs from the last one.
-  The diagnostic report counts the automatic sends.
+  changed) and only when it differs from the last one, at most once every 10 s and 60
+  times an hour (`minInterval`, `maxPerHour` in the `light` section of the config).
+  These numbers are guesses, not measured values: how many writes the knob's flash
+  takes is not known. The diagnostic report counts the automatic sends.
   **Not yet run on a Mac.**
 - Quit the vendor's ANTICATER app while using this one.
 
