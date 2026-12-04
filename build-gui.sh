@@ -45,6 +45,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
   <string>1</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>Knob Console sets the colour of the knob's light over Bluetooth.</string>
 </dict>
 </plist>
 PLIST

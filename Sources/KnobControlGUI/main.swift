@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import IOKit.hid
 import AudioToolbox
+import CoreBluetooth
 
 private let vendorID = 0x05ac
 private let productID = 0x022c
@@ -98,11 +99,11 @@ private enum ModifierMode: String, CaseIterable, Identifiable, Codable {
         return "\(compactTitle) + \(base)"
     }
 
-    static func current() -> ModifierMode {
+    static func current(ignoringShift: Bool = false) -> ModifierMode {
         let flags = CGEventSource.flagsState(.combinedSessionState)
         var parts: [String] = []
         if flags.contains(.maskCommand) { parts.append("command") }
-        if flags.contains(.maskShift) { parts.append("shift") }
+        if flags.contains(.maskShift), !ignoringShift { parts.append("shift") }
         if flags.contains(.maskAlternate) { parts.append("option") }
         if flags.contains(.maskControl) { parts.append("control") }
         guard !parts.isEmpty else { return .none }
@@ -689,17 +690,23 @@ private final class KnobService: ObservableObject {
             let page = IOHIDElementGetUsagePage(element)
             let usage = IOHIDElementGetUsage(element)
             let intValue = IOHIDValueGetIntegerValue(value)
-            let input = knobInput(page: page, usage: usage, intValue: intValue)
+            let stamp = IOHIDValueGetTimeStamp(value)
+            let input = knobInput(page: page, usage: usage, intValue: intValue, timestamp: stamp)
+            // Set for an F13 press only; see knobPendingF13.
+            let f13 = page == 0x0007 && usage == 0x0068 && intValue != 0 ? knobPendingF13?.direction : nil
 
+            // The task runs after the rest of this report's values have been
+            // delivered, so a Shift that follows F13 in the report is known.
             Task { @MainActor in
-                service.recordHIDEvent(page: page, usage: usage, intValue: intValue, input: input)
+                var resolved = input
+                if let f13 {
+                    resolved = f13.left ? .pressRotateLeft : .pressRotateRight
+                }
+                service.recordHIDEvent(page: page, usage: usage, intValue: intValue, input: resolved)
+                if let resolved {
+                    service.handle(resolved, knobShift: f13?.left == true)
+                }
             }
-
-            guard let input else {
-                return
-            }
-
-            Task { @MainActor in service.handle(input) }
         }, Unmanaged.passUnretained(self).toOpaque())
 
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
@@ -728,6 +735,8 @@ private final class KnobService: ObservableObject {
         }
 
         self.store = store
+        knobShiftDown = false // a release missed while not listening must not stick
+        knobPendingF13 = nil
         var manager = makeManager()
         self.manager = manager
 
@@ -883,10 +892,12 @@ private final class KnobService: ObservableObject {
         }
     }
 
-    private func handle(_ input: KnobInput) {
+    // knobShift: the input was the knob's Shift + F13. That Shift is the knob's,
+    // not the keyboard's, and must not select the Shift layer of the mappings.
+    private func handle(_ input: KnobInput, knobShift: Bool = false) {
         guard let store else { return }
         let app = currentAppContext()
-        let modifierMode = ModifierMode.current()
+        let modifierMode = ModifierMode.current(ignoringShift: knobShift)
         rememberExternalApp(app)
         recordInput(input, modifierMode: modifierMode)
 
@@ -1128,6 +1139,9 @@ private final class KnobService: ObservableObject {
         } else {
             lines.append(contentsOf: devices.map { "  - \($0)" })
         }
+        lines.append("")
+        lines.append("Knob light")
+        lines.append("- \(KnobLight.shared.status)")
         lines.append("")
         lines.append("Input statistics")
         lines.append("- Raw events: \(rawEventCount)")
@@ -1468,6 +1482,7 @@ private struct ContentView: View {
     @State private var newBundleID = ""
     @State private var selectedTemplate: ActionTemplate = .browser
     @State private var selectedModifierMode: ModifierMode = .none
+    @State private var showLightSheet = false
 
     var body: some View {
         NavigationSplitView {
@@ -1481,6 +1496,9 @@ private struct ContentView: View {
                 Divider()
                 footer
             }
+        }
+        .sheet(isPresented: $showLightSheet) {
+            KnobLightSheet()
         }
     }
 
@@ -1721,6 +1739,11 @@ private struct ContentView: View {
             Button("Open Accessibility") {
                 knobService.openAccessibilitySettings()
             }
+        }
+        .fixedSize()
+
+        Button("Knob light…") {
+            showLightSheet = true
         }
         .fixedSize()
     }
@@ -2951,6 +2974,333 @@ private let keyNameByCode: [CGKeyCode: String] = {
     return result
 }()
 
+// MARK: - Knob light
+//
+// One colour for the whole knob, sent only when the user clicks a button in
+// the "Knob light" sheet. The command is the vendor's, the same one the
+// Windows and Linux apps send (see windows/knob-led.ps1):
+//   03 FD 00 06 R G B BRIGHTNESS ON, padded with zeros to 64 bytes,
+// written without response to characteristic AE41 of the knob's service AE40
+// over Bluetooth LE. A knob on USB or the 2.4G dongle is not handled here.
+//
+// Nothing is sent while a colour is being picked or a slider dragged: the knob
+// keeps the colour after losing power, so each command may be a write to its
+// flash memory.
+
+private func knobLightPacket(red: Int, green: Int, blue: Int, brightness: Int, on: Bool) -> Data {
+    var bytes = [UInt8](repeating: 0, count: 64)
+    bytes[0] = 0x03
+    bytes[1] = 0xFD
+    bytes[2] = 0x00
+    bytes[3] = 0x06
+    if on {
+        bytes[4] = UInt8(clamping: red)
+        bytes[5] = UInt8(clamping: green)
+        bytes[6] = UInt8(clamping: blue)
+        bytes[7] = UInt8(clamping: min(100, max(0, brightness)))
+        bytes[8] = 1
+    }
+    return Data(bytes)
+}
+
+// The knob's board is green and tints the light. Same correction as the
+// Windows app (LEDConfig.lineAt, green 0.45): the full green cut for strong
+// colours, a smaller one for white and pale colours, which also lose some blue.
+private func knobLightCorrected(red: Int, green: Int, blue: Int) -> (red: Int, green: Int, blue: Int) {
+    let cut = 0.45
+    let highest = max(red, green, blue)
+    let saturation = highest > 0 ? Double(highest - min(red, green, blue)) / Double(highest) : 0
+    let greenFactor = cut + (1 - cut) * (1 - saturation) * 0.65
+    let blueFactor = 1 - 0.3 * (1 - saturation)
+    return (red, Int(Double(green) * greenFactor + 0.5), Int(Double(blue) * blueFactor + 0.5))
+}
+
+private func knobLightRGB(hex: String) -> (red: Int, green: Int, blue: Int)? {
+    let text = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+    guard text.count == 6, text.allSatisfy(\.isHexDigit), let value = Int(text, radix: 16) else { return nil }
+    return ((value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF)
+}
+
+private func knobLightHex(_ color: Color) -> String {
+    guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return "FFFFFF" }
+    let part = { (value: CGFloat) in Int((min(1, max(0, value)) * 255).rounded()) }
+    return String(format: "%02X%02X%02X", part(rgb.redComponent), part(rgb.greenComponent), part(rgb.blueComponent))
+}
+
+private final class KnobLight: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+    static let shared = KnobLight()
+
+    @Published private(set) var status = "Nothing sent yet"
+    // True from a click until that command is written or has failed; the
+    // sheet's buttons are off meanwhile, so one click is one command.
+    @Published private(set) var isSending = false
+
+    private let serviceID = CBUUID(string: "AE40")
+    private let characteristicID = CBUUID(string: "AE41")
+    private let hidServiceID = CBUUID(string: "1812")
+
+    // Created on the first send, so macOS asks for Bluetooth access only when
+    // the light is used.
+    private var central: CBCentralManager?
+    private var peripheral: CBPeripheral?
+    private var characteristic: CBCharacteristic?
+    private var pending: (data: Data, label: String)?
+    private var awaitingWriteResponse = false
+    private var timeout: DispatchWorkItem?
+
+    func send(hex: String, brightness: Int, correctGreen: Bool) {
+        guard var rgb = knobLightRGB(hex: hex) else {
+            status = "\(clock()) Bad colour: \(hex)"
+            return
+        }
+        if correctGreen {
+            rgb = knobLightCorrected(red: rgb.red, green: rgb.green, blue: rgb.blue)
+        }
+        let level = min(100, max(5, brightness))
+        let sent = String(format: "%02X%02X%02X", rgb.red, rgb.green, rgb.blue)
+        queue(
+            knobLightPacket(red: rgb.red, green: rgb.green, blue: rgb.blue, brightness: level, on: true),
+            label: "\(sent) at \(level)%"
+        )
+    }
+
+    func turnOff() {
+        queue(knobLightPacket(red: 0, green: 0, blue: 0, brightness: 0, on: false), label: "off")
+    }
+
+    private func queue(_ data: Data, label: String) {
+        guard !isSending else { return }
+        isSending = true
+        pending = (data, label)
+        status = "\(clock()) Sending \(label)…"
+
+        if central == nil {
+            // The delegate is told the state right away; proceed() runs from there.
+            central = CBCentralManager(delegate: self, queue: .main)
+        } else {
+            proceed()
+        }
+    }
+
+    private func proceed() {
+        guard pending != nil, let central else { return }
+        switch central.state {
+        case .poweredOn:
+            break
+        case .unknown, .resetting:
+            // centralManagerDidUpdateState calls again. No timeout yet: the
+            // state stays unknown while macOS asks for Bluetooth access.
+            return
+        case .unauthorized:
+            fail("Bluetooth access is off for this app (System Settings > Privacy & Security > Bluetooth)")
+            return
+        case .poweredOff:
+            fail("Bluetooth is turned off")
+            return
+        default:
+            fail("Bluetooth is not available on this Mac")
+            return
+        }
+
+        if timeout == nil {
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                // A connect request never times out by itself, and a discovery
+                // that got no answer would leave the next send waiting too.
+                if let peripheral = self.peripheral, peripheral.state != .disconnected {
+                    self.central?.cancelPeripheralConnection(peripheral)
+                }
+                self.characteristic = nil
+                self.fail("no answer from the knob after 10 s (is it connected over Bluetooth?)")
+            }
+            timeout = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: item)
+        }
+
+        if let peripheral, peripheral.state == .connected {
+            if characteristic != nil {
+                write()
+            } else {
+                peripheral.discoverServices([serviceID])
+            }
+            return
+        }
+
+        // The knob is already connected to macOS as a keyboard; this asks for
+        // that same connection instead of scanning. Only a device named
+        // ANTICATER is written to, as on Windows and Linux.
+        let named = { (p: CBPeripheral) in (p.name ?? "").uppercased().contains("ANTICATER") }
+        let knob = central.retrieveConnectedPeripherals(withServices: [serviceID]).first(where: named)
+            ?? central.retrieveConnectedPeripherals(withServices: [hidServiceID]).first(where: named)
+        guard let knob else {
+            fail("knob not found (no connected Bluetooth device named ANTICATER)")
+            return
+        }
+        characteristic = nil
+        peripheral = knob
+        knob.delegate = self
+        central.connect(knob)
+    }
+
+    private func write() {
+        guard let pending, !awaitingWriteResponse, let peripheral, let characteristic else { return }
+        let type: CBCharacteristicWriteType
+        if characteristic.properties.contains(.writeWithoutResponse) {
+            type = .withoutResponse
+        } else if characteristic.properties.contains(.write) {
+            type = .withResponse
+        } else {
+            fail("characteristic AE41 cannot be written")
+            return
+        }
+        let limit = peripheral.maximumWriteValueLength(for: type)
+        guard limit >= pending.data.count else {
+            fail("the Bluetooth link takes \(limit) bytes per write, the command needs \(pending.data.count)")
+            return
+        }
+        peripheral.writeValue(pending.data, for: characteristic, type: type)
+        if type == .withoutResponse {
+            finish()
+        } else {
+            awaitingWriteResponse = true // didWriteValueFor finishes
+        }
+    }
+
+    private func finish() {
+        guard let pending else { return }
+        // "written", not "shown": the knob does not answer this command.
+        status = "\(clock()) Written to the knob over Bluetooth: \(pending.label)"
+        clearPending()
+    }
+
+    private func clearPending() {
+        timeout?.cancel()
+        timeout = nil
+        pending = nil
+        awaitingWriteResponse = false
+        isSending = false
+    }
+
+    private func fail(_ reason: String) {
+        guard let pending else { return }
+        status = "\(clock()) Not sent (\(pending.label)): \(reason)"
+        clearPending()
+    }
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        proceed()
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        peripheral.discoverServices([serviceID])
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        fail("connect: \(error?.localizedDescription ?? "failed")")
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        characteristic = nil
+        fail("the knob disconnected")
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard let service = peripheral.services?.first(where: { $0.uuid == serviceID }) else {
+            fail("service AE40 not found on \(peripheral.name ?? "the device")\(error.map { ": \($0.localizedDescription)" } ?? "")")
+            return
+        }
+        peripheral.discoverCharacteristics([characteristicID], for: service)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard let found = service.characteristics?.first(where: { $0.uuid == characteristicID }) else {
+            fail("characteristic AE41 not found\(error.map { ": \($0.localizedDescription)" } ?? "")")
+            return
+        }
+        characteristic = found
+        write()
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        if let error {
+            fail("write: \(error.localizedDescription)")
+        } else {
+            finish()
+        }
+    }
+}
+
+private struct KnobLightSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var light = KnobLight.shared
+    @AppStorage("knobLightColour") private var colourHex = "FF9124"
+    @AppStorage("knobLightBrightness") private var brightness = 45.0
+    @AppStorage("knobLightCorrectGreen") private var correctGreen = true
+    @State private var colour = Color.white
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Knob light")
+                .font(.title3.weight(.semibold))
+
+            ColorPicker("Colour", selection: $colour, supportsOpacity: false)
+
+            HStack {
+                Text("Brightness")
+                Slider(value: $brightness, in: 5...100, step: 5)
+                Text("\(Int(brightness))%")
+                    .monospacedDigit()
+                    .frame(width: 44, alignment: .trailing)
+            }
+
+            Toggle("Correct for the knob's green board", isOn: $correctGreen)
+
+            Text("One colour for the whole knob, over Bluetooth. Nothing is sent until you click a button below. The knob keeps the colour after losing power, so each send may be a write to its flash memory: send when you have chosen, not repeatedly. Quit the vendor's ANTICATER app first.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text(light.status)
+                .font(.callout)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack {
+                // No Return shortcut: a held key would repeat the command.
+                Button("Send to knob") {
+                    colourHex = knobLightHex(colour)
+                    light.send(hex: colourHex, brightness: Int(brightness), correctGreen: correctGreen)
+                }
+                .disabled(light.isSending)
+
+                Button("Turn light off") {
+                    light.turnOff()
+                }
+                .disabled(light.isSending)
+
+                Spacer()
+
+                Button("Close") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .onAppear {
+            if let rgb = knobLightRGB(hex: colourHex) {
+                colour = Color(
+                    .sRGB,
+                    red: Double(rgb.red) / 255,
+                    green: Double(rgb.green) / 255,
+                    blue: Double(rgb.blue) / 255
+                )
+            }
+        }
+    }
+}
+
 // The knob's hold + turn can be reassigned in the vendor's configuration app to
 // F13 (hold + turn right) and Shift + F13 (hold + turn left). Its default
 // brightness codes make Windows show its own brightness flyout whatever the
@@ -2958,21 +3308,41 @@ private let keyNameByCode: [CGKeyCode: String] = {
 // keys. Only ever touched on the main run loop, where the HID callback runs.
 private var knobShiftDown = false
 
-private func knobInput(page: UInt32, usage: UInt32, intValue: Int) -> KnobInput? {
+// On the knob tested on a Mac (Bluetooth, 04/12/2026) the Shift of Shift + F13
+// is delivered after the F13 of the same report, so knobShiftDown is still
+// false when F13 arrives. Values of one report carry the same timestamp, so
+// each F13 press gets its own direction, which a Shift press with the same
+// timestamp turns to left. The HID callback hands that object to the task that
+// runs the action; several reports delivered in one go each keep their own.
+private final class KnobF13Direction {
+    var left: Bool
+    init(left: Bool) { self.left = left }
+}
+
+private var knobPendingF13: (stamp: UInt64, direction: KnobF13Direction)?
+
+private func knobInput(page: UInt32, usage: UInt32, intValue: Int, timestamp: UInt64 = 0) -> KnobInput? {
     if page == 0x0007, usage == 0x00e1 || usage == 0x00e5 { // left / right Shift of the knob
         knobShiftDown = intValue != 0
+        if knobShiftDown, let pending = knobPendingF13, pending.stamp == timestamp {
+            pending.direction.left = true
+        }
         return nil
     }
     guard intValue != 0 else { return nil }
 
     switch page {
     case 0x0007:
-        return usage == 0x0068 ? (knobShiftDown ? .pressRotateLeft : .pressRotateRight) : nil // F13
+        guard usage == 0x0068 else { return nil } // F13
+        let direction = KnobF13Direction(left: knobShiftDown)
+        knobPendingF13 = (timestamp, direction)
+        return direction.left ? .pressRotateLeft : .pressRotateRight
     case 0x000c:
         switch usage {
         case 0x00e9: return .rotateRight
         case 0x00ea: return .rotateLeft
         case 0x00e2: return .press
+        case 0x00cd: return .press // Play/Pause: what the knob tested on a Mac sends for a press
         case 0x006f: return .pressRotateRight
         case 0x0070: return .pressRotateLeft
         default: return nil

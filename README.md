@@ -141,12 +141,20 @@ tccutil reset Accessibility cc.codex.anticater-knob-control
   for Windows in the vendor's configuration app (hold + rotate right → F13, hold +
   rotate left → Shift + F13) keeps working here. The setting lives in the knob. The
   knob's F13 is dropped by the event tap so it reaches no other app.
-  **Not yet built or run on a Mac.**
+  Built and run on a Mac (macOS 15.8, Bluetooth): the knob sends the Shift after the
+  F13 of the same report, so the direction is decided once the whole report is in.
 - *Quick pick* on each gesture row assigns a common action in one click: media and
   brightness keys, zoom, scrolling, tabs, undo / redo, copy / paste, arrow keys.
 - *Quick templates* fill a profile for browsers, code editors, media, design and video
   timelines.
 - *Save config* writes `~/Library/Application Support/ANTICATER Knob Control/app-mapping.json`.
+- *Knob light…* sets one colour and a brightness for the whole knob over Bluetooth
+  (the vendor's colour command, the one the Windows and Linux apps send). Nothing is
+  sent until you click *Send to knob* or *Turn light off*: the knob keeps the colour
+  after losing power, so each send may be a write to its flash memory. macOS asks for
+  Bluetooth access on the first send. A knob on USB or the 2.4G dongle is not handled,
+  and there are no per-app colours or effects on macOS.
+  **Not yet confirmed with a knob on a Mac.**
 - Quit the vendor's ANTICATER app while using this one.
 
 ## Diagnostics
