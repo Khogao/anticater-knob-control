@@ -120,6 +120,28 @@ tccutil reset ListenEvent cc.codex.anticater-knob-control
 tccutil reset Accessibility cc.codex.anticater-knob-control
 ```
 
+To keep the permissions across rebuilds without an Apple Development certificate, make
+a self-signed code-signing certificate named `Anticater Knob Local`, once only (two
+certificates of that name make `codesign` refuse to choose). `build-gui.sh`
+signs with it when it is in the login keychain. Tested on macOS 15.8: a rebuilt app
+installed over the old one kept both permissions.
+
+```bash
+cd "$(mktemp -d)"
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -keyout k.pem -out c.pem \
+  -subj "/CN=Anticater Knob Local" \
+  -addext "basicConstraints=critical,CA:false" \
+  -addext "keyUsage=critical,digitalSignature" \
+  -addext "extendedKeyUsage=critical,codeSigning"
+# Made with Homebrew's OpenSSL 3. -legacy: without it, the file is one `security import`
+# rejects. macOS's own /usr/bin/openssl (LibreSSL) has no -legacy and was not tried.
+openssl pkcs12 -export -legacy -inkey k.pem -in c.pem -out c.p12 -passout pass:tmp
+security import c.p12 -k ~/Library/Keychains/login.keychain-db -P tmp -T /usr/bin/codesign
+rm k.pem c.pem c.p12
+```
+
+The first build signed this way is a new app once more: reset and grant one last time.
+
 ## Using it
 
 - The sidebar lists *Global default* and each configured app. *Discovered apps* lets
@@ -147,14 +169,43 @@ tccutil reset Accessibility cc.codex.anticater-knob-control
   brightness keys, zoom, scrolling, tabs, undo / redo, copy / paste, arrow keys.
 - *Quick templates* fill a profile for browsers, code editors, media, design and video
   timelines.
+- A *title rule* is a profile used only while the selected app's front window has some
+  text in its title. A browser window is titled after its tab, so a rule for Chrome,
+  Safari or Edge with the text `YouTube` applies on a YouTube tab only. Select the app,
+  type the text under the app list and click *Add title rule for selected app*. Gestures
+  the rule leaves at *no action* use the app's own profile. In the config file the key is
+  `bundle ID|text`, as in the Windows app.
+  **Not yet run on a Mac.**
+- The app starts listening when it opens, once Input Monitoring is allowed.
+- *Open at login* (menu bar icon, or *Listening tools*) adds the app to the macOS login
+  items, so it opens and listens after you log in. It can also be removed under System
+  Settings → General → Login Items. **Not yet run on a Mac.**
 - *Save config* writes `~/Library/Application Support/ANTICATER Knob Control/app-mapping.json`.
-- *Knob light…* sets one colour and a brightness for the whole knob over Bluetooth
-  (the vendor's colour command, the one the Windows and Linux apps send). Nothing is
-  sent until you click *Send to knob* or *Turn light off*: the knob keeps the colour
-  after losing power, so each send may be a write to its flash memory. macOS asks for
+- The *Knob light* card at the top of each profile is laid out like the *Knob lights*
+  card of the Windows settings page. For an app or a title rule it holds *Colour in this
+  app* (and *Use the automatic colour* to drop it); for *Global default* it holds the
+  colour for apps without their own (used only while the brand-colour switch is off),
+  *Change the light when you switch apps*, the brand-colour switch, the brightness and
+  the green correction. The Windows card has a green level in percent where this one
+  has a switch, and no wait setting. The colour is one for
+  the whole knob, sent over Bluetooth with the vendor's colour command (the one the
+  Windows and Linux apps send). One difference from Windows, on purpose: nothing is
+  sent while you pick a colour. The knob keeps the colour after losing power, so each
+  send may be a write to its flash memory; a colour goes out on a click of *Show on the
+  knob* or *Turn light off* (clicks closer than two seconds are dropped), or by itself
+  with *Change the light when you switch apps* on, as described below. macOS asks for
   Bluetooth access on the first send. A knob on USB or the 2.4G dongle is not handled,
-  and there are no per-app colours or effects on macOS.
-  **Not yet confirmed with a knob on a Mac.**
+  and there are no effects on macOS. Sending a colour was tested with a knob over
+  Bluetooth (macOS 15.8); **the card itself has not yet been run on a Mac.**
+- *Change the light when you switch apps* sends the colour of the app in front: the
+  colour set for it or for one of its title rules, otherwise its brand colour or one
+  made from its bundle ID (or, with that switched off, the colour of *Global default*).
+  It is off by default. Every change of colour is one more send, so a colour goes out
+  only after the app has stayed in front for the wait (2 s unless changed) and only
+  when it differs from the last one, at most once every 10 s and 60 times an hour
+  (`minInterval`, `maxPerHour` in the `light` section of the config). These numbers are
+  guesses, not measured values: how many writes the knob's flash takes is not known.
+  The diagnostic report counts the automatic sends. **Not yet run on a Mac.**
 - Quit the vendor's ANTICATER app while using this one.
 
 ## Diagnostics
