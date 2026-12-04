@@ -175,6 +175,9 @@ The first build signed this way is a new app once more: reset and grant one last
   `bundle ID|text`, as in the Windows app.
   **Not yet run on a Mac.**
 - The app starts listening when it opens, once Input Monitoring is allowed.
+- *Open at login* (menu bar icon, or *Listening tools*) adds the app to the macOS login
+  items, so it opens and listens after you log in. It can also be removed under System
+  Settings → General → Login Items. **Not yet run on a Mac.**
 - *Save config* writes `~/Library/Application Support/ANTICATER Knob Control/app-mapping.json`.
 - *Knob light…* sets one colour and a brightness for the whole knob over Bluetooth
   (the vendor's colour command, the one the Windows and Linux apps send). Nothing is

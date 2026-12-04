@@ -3,6 +3,7 @@ import SwiftUI
 import IOKit.hid
 import AudioToolbox
 import CoreBluetooth
+import ServiceManagement
 
 private let vendorID = 0x05ac
 private let productID = 0x022c
@@ -766,9 +767,15 @@ private final class KnobService: ObservableObject {
         isRunning ? stop() : start(store: store)
     }
 
-    // Called when the app opens. Only with Input Monitoring already allowed:
-    // start() would otherwise ask for it before the user has done anything.
+    private var didStartAtLaunch = false
+
+    // Called when the main window first appears. Once only, so reopening the
+    // window after Stop listening does not start again; and only with Input
+    // Monitoring already allowed: start() would otherwise ask for it before
+    // the user has done anything.
     func startAtLaunch(store: ConfigStore) {
+        guard !didStartAtLaunch else { return }
+        didStartAtLaunch = true
         guard !isRunning, hasInputMonitoringAccess() else { return }
         start(store: store)
     }
@@ -1233,6 +1240,7 @@ private final class KnobService: ObservableObject {
         lines.append("- Frontmost app: \(frontmost.name) / \(frontmost.bundleID)")
         lines.append("- Mapping mode: \(lockModeTitle)")
         lines.append("- Config file: \(store.configURL.path)")
+        lines.append("- Open at login: \(LoginItem.shared.statusText)\(LoginItem.shared.note.isEmpty ? "" : " (\(LoginItem.shared.note))")")
         lines.append("")
         lines.append("Official ANTICATER")
         if officialApps.isEmpty {
@@ -1521,8 +1529,47 @@ private struct ShowConsoleButton: View {
     }
 }
 
+// Opening the app when the user logs in, as a macOS login item (it is listed
+// under System Settings > General > Login Items, where it can also be removed).
+@MainActor
+private final class LoginItem: ObservableObject {
+    static let shared = LoginItem()
+
+    @Published private(set) var enabled = SMAppService.mainApp.status == .enabled
+    @Published private(set) var note = ""
+
+    var binding: Binding<Bool> {
+        Binding(get: { self.enabled }, set: { self.set($0) })
+    }
+
+    var statusText: String {
+        switch SMAppService.mainApp.status {
+        case .enabled: return "on"
+        case .requiresApproval: return "waiting for approval in System Settings > General > Login Items"
+        case .notRegistered: return "off"
+        case .notFound: return "not available for this copy of the app"
+        @unknown default: return "unknown"
+        }
+    }
+
+    private func set(_ on: Bool) {
+        do {
+            if on {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            note = ""
+        } catch {
+            note = error.localizedDescription
+        }
+        enabled = SMAppService.mainApp.status == .enabled
+    }
+}
+
 @main
 private struct KnobControlApp: App {
+    @ObservedObject private var loginItem = LoginItem.shared
     @StateObject private var store = ConfigStore()
     @StateObject private var frontmost = FrontmostAppModel()
     @StateObject private var knobService = KnobService()
@@ -1552,6 +1599,7 @@ private struct KnobControlApp: App {
             }
 
             Toggle("Auto-switch by frontmost app", isOn: $knobService.autoSwitch)
+            Toggle("Open at login", isOn: loginItem.binding)
 
             Menu("Switch mapping") {
                 Button {
@@ -1606,6 +1654,7 @@ private struct ContentView: View {
     @State private var selectedModifierMode: ModifierMode = .none
     @State private var showLightSheet = false
     @State private var newTitleText = ""
+    @ObservedObject private var loginItem = LoginItem.shared
 
     var body: some View {
         NavigationSplitView {
@@ -1841,6 +1890,8 @@ private struct ContentView: View {
             Divider()
 
             Toggle("Auto-switch by frontmost app", isOn: $knobService.autoSwitch)
+
+            Toggle("Open at login", isOn: loginItem.binding)
 
             Button("Release triple-press lock") {
                 knobService.clearMappingLock(showOverlay: true)
