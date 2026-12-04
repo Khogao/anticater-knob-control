@@ -1649,7 +1649,7 @@ private struct KnobControlApp: App {
         }
         .windowStyle(.titleBar)
 
-        MenuBarExtra("Knob Console", systemImage: "slider.horizontal.3") {
+        MenuBarExtra {
             ShowConsoleButton()
             Button(knobService.isRunning ? "Stop listening" : "Start listening") {
                 knobService.toggle(store: store)
@@ -1697,9 +1697,40 @@ private struct KnobControlApp: App {
                 knobService.stop()
                 NSApp.terminate(nil)
             }
+        } label: {
+            Image(nsImage: menuBarIcon)
+                .accessibilityLabel("Knob Console")
         }
     }
 }
+
+// The menu bar icon: the knob mark of the app icon (assets/logo.svg), in its
+// orange, without the dark tile. Drawn here so the app needs no image file.
+private let menuBarIcon: NSImage = {
+    let side: CGFloat = 18
+    let image = NSImage(size: NSSize(width: side, height: side), flipped: true) { _ in
+        // logo.svg coordinates: knob centre (512, 512), radius 290, slot from
+        // (614, 453) to (716, 394), 76 wide.
+        let scale = side / 620
+        let point = { (x: CGFloat, y: CGFloat) in NSPoint(x: (x - 202) * scale, y: (y - 202) * scale) }
+        let origin = point(222, 222)
+        NSColor(srgbRed: 1, green: 0x91 / 255, blue: 0x24 / 255, alpha: 1).setFill()
+        NSBezierPath(ovalIn: NSRect(x: origin.x, y: origin.y, width: 580 * scale, height: 580 * scale)).fill()
+
+        // The slot is cut out, so the bar shows through it on any background.
+        NSGraphicsContext.current?.compositingOperation = .destinationOut
+        let slot = NSBezierPath()
+        slot.move(to: point(614, 453))
+        slot.line(to: point(716, 394))
+        slot.lineWidth = 76 * scale
+        slot.lineCapStyle = .round
+        NSColor.black.setStroke()
+        slot.stroke()
+        return true
+    }
+    image.isTemplate = false
+    return image
+}()
 
 private struct ContentView: View {
     @EnvironmentObject private var store: ConfigStore
