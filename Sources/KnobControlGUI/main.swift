@@ -850,7 +850,11 @@ private final class KnobService: ObservableObject {
         IOHIDManagerRegisterDeviceMatchingCallback(manager, { context, _, _, device in
             guard let context else { return }
             let service = Unmanaged<KnobService>.fromOpaque(context).takeUnretainedValue()
-            Task { @MainActor in service.updateConnectedDevice(deviceName(device)) }
+            Task { @MainActor in
+                service.updateConnectedDevice(deviceName(device))
+                // A reconnected knob comes back without the remap.
+                if service.isRunning { KnobKeyRemap.apply() }
+            }
         }, Unmanaged.passUnretained(self).toOpaque())
 
         IOHIDManagerRegisterDeviceRemovalCallback(manager, { context, _, _, _ in
@@ -938,6 +942,7 @@ private final class KnobService: ObservableObject {
                 return
             }
             listenMode = "Normal listening"
+            KnobKeyRemap.apply()
             if NativeKeyBlocker.start() {
                 deviceStatus = "Normal listening started; the knob's own volume keys are blocked"
             } else {
@@ -958,6 +963,7 @@ private final class KnobService: ObservableObject {
         guard let manager else { return }
         flushPendingPressActions()
         NativeKeyBlocker.stop()
+        KnobKeyRemap.clear()
         discard(manager)
         self.manager = nil
         isRunning = false
@@ -1411,6 +1417,54 @@ private final class KnobService: ObservableObject {
     }
 }
 
+// On macOS 27 the knob's media keys no longer pass through a session event
+// tap: macOS changes the volume itself, so NativeKeyBlocker cannot drop them
+// and each detent moved the volume twice (the app's step and macOS's 1/16
+// step). A UserKeyMapping on the knob alone turns them into F20 inside the HID
+// event system, before macOS acts on them. The app still reads the raw
+// consumer usages through IOHIDManager. Measured on macOS 27.2.1 over
+// Bluetooth: one even 6% step per detent with the remap, two without.
+// The mapping lasts until the knob reconnects, so it is applied again then,
+// and removed when listening stops or the app quits so the knob keeps its own
+// keys without the app.
+enum KnobKeyRemap {
+    private static let f20: UInt64 = 0x7_0000_006F
+    // Consumer page usages: volume up / down, mute, play / pause,
+    // brightness up / down.
+    private static let usages: [UInt64] = [0xE9, 0xEA, 0xE2, 0xCD, 0x6F, 0x70]
+    private static var quitObserver: NSObjectProtocol?
+
+    static func apply() {
+        let pairs = usages.map {
+            "{\"HIDKeyboardModifierMappingSrc\":\(0xC_0000_0000 | $0),\"HIDKeyboardModifierMappingDst\":\(f20)}"
+        }
+        run(set: "{\"UserKeyMapping\":[\(pairs.joined(separator: ","))]}")
+        if quitObserver == nil {
+            quitObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+            ) { _ in clear() }
+        }
+    }
+
+    static func clear() {
+        run(set: "{\"UserKeyMapping\":[]}")
+    }
+
+    private static func run(set json: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
+        process.arguments = [
+            "property", "--matching", "{\"VendorID\":\(vendorID),\"ProductID\":\(productID)}", "--set", json
+        ]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {}
+    }
+}
+
 // Without a seize, macOS still acts on the knob's volume / mute / brightness
 // keys. This drops those system-defined key events when one of the knob's own
 // HID reports carries about the same timestamp, so only the mapped action
@@ -1527,8 +1581,10 @@ private enum NativeKeyBlocker {
         if type == .keyDown || type == .keyUp {
             // F13 is a key no Mac keyboard has; the knob sends it for hold + turn
             // (see knobInput). Drop it so it reaches no other app.
-            let isF13 = event.getIntegerValueField(.keyboardEventKeycode) == 0x69 // kVK_F13
-            return isF13 && event.getIntegerValueField(.eventSourceUserData) != ownEventTag ? nil : Unmanaged.passUnretained(event)
+            // F20 is what KnobKeyRemap turns the knob's media keys into.
+            let keycode = event.getIntegerValueField(.keyboardEventKeycode)
+            let isKnobKey = keycode == 0x69 || keycode == 0x5A // kVK_F13, kVK_F20
+            return isKnobKey && event.getIntegerValueField(.eventSourceUserData) != ownEventTag ? nil : Unmanaged.passUnretained(event)
         }
         guard type.rawValue == 14,
               event.getIntegerValueField(.eventSourceUserData) != ownEventTag,
@@ -1742,11 +1798,20 @@ private struct ContentView: View {
     @State private var selectedModifierMode: ModifierMode = .none
     @State private var newTitleText = ""
     @ObservedObject private var loginItem = LoginItem.shared
+    // The sidebar width the user last dragged to, so a relaunch opens at it
+    // instead of the default.
+    @AppStorage("sidebarWidth") private var sidebarWidth: Double = 280
 
     var body: some View {
         NavigationSplitView {
             sidebar
-                .navigationSplitViewColumnWidth(min: 230, ideal: 280)
+                .background(GeometryReader { geometry in
+                    Color.clear.onChange(of: geometry.size.width) { _, width in
+                        // Below the minimum means collapsed or mid-layout.
+                        if width >= 230 { sidebarWidth = width.rounded() }
+                    }
+                })
+                .navigationSplitViewColumnWidth(min: 230, ideal: max(230, sidebarWidth), max: 600)
         } detail: {
             VStack(spacing: 0) {
                 header
@@ -3047,6 +3112,13 @@ private enum SystemAudioController {
 
         let target = min(max(before.value + delta, 0), 1)
         let write = setVolume(deviceID: deviceID, target)
+        // As the Mac's own keys do: mute at zero, unmute on the way up. Some
+        // outputs (a Bluetooth speaker) still play quietly at volume 0.
+        if target <= 0.001 {
+            setMuted(deviceID: deviceID, true)
+        } else if delta > 0 {
+            setMuted(deviceID: deviceID, false)
+        }
         let after = currentVolume(deviceID: deviceID)
         let beforeText = percent(before.value)
         let targetText = percent(target)
@@ -3133,6 +3205,21 @@ private enum SystemAudioController {
             source: successes > 0 ? "Channel volume" : "No writable volume property",
             status: statuses.first ?? -1
         )
+    }
+
+    private static func setMuted(deviceID: AudioDeviceID, _ muted: Bool) {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(deviceID, &address) else { return }
+        var current = UInt32(0)
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let wanted = UInt32(muted ? 1 : 0)
+        if AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &current) == noErr, current == wanted { return }
+        var value = wanted
+        AudioObjectSetPropertyData(deviceID, &address, 0, nil, size, &value)
     }
 
     private static func toggleMute() -> ActionRunResult {
