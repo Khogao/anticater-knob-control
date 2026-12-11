@@ -1379,7 +1379,7 @@ private final class KnobService: ObservableObject {
             progress: nil,
             ok: result.ok
         )
-        if overlay.style == .macVolume, !SystemOSD.show(overlay) {
+        if overlay.style == .macVolume {
             OverlayPresenter.shared.show(overlay)
         }
     }
@@ -2732,6 +2732,10 @@ private struct ActionOverlayView: View {
     }
 }
 
+// Drawn after the Mac's own brightness / volume bezel (what MonitorControl
+// shows for brightness): a 200 pt square at the bottom centre, a large symbol
+// and 16 segments. The speaker's arcs fill with the volume, using the
+// symbol's variable value.
 private struct MacVolumeOverlayView: View {
     let payload: ActionOverlayPayload
 
@@ -2739,88 +2743,48 @@ private struct MacVolumeOverlayView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 28)
-
-            Image(systemName: payload.systemImage)
-                .font(.system(size: 86, weight: .medium))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(.white.opacity(0.82))
-                .frame(height: 92)
-
-            Spacer(minLength: 16)
-
-            HStack(spacing: 3) {
+            Spacer(minLength: 0)
+            symbol
+                .font(.system(size: 78, weight: .regular))
+                .foregroundStyle(.white.opacity(0.88))
+                .frame(height: 96)
+            Spacer(minLength: 0)
+            HStack(spacing: 1) {
                 ForEach(0..<segmentCount, id: \.self) { index in
                     Rectangle()
-                        .fill(index < filledSegments ? Color.white.opacity(0.82) : Color.black.opacity(0.34))
-                        .frame(width: 8, height: 8)
+                        .fill(index < filledSegments ? Color.white.opacity(0.85) : Color.clear)
                 }
             }
+            .padding(1)
+            .frame(height: 9)
+            .background(Color.black.opacity(0.28))
+            .padding(.horizontal, 20)
+            .padding(.bottom, 22)
             .accessibilityLabel(payload.title)
-
-            Spacer(minLength: 24)
         }
-        .frame(width: 228, height: 228)
-        .background(
-            LinearGradient(
-                colors: [
-                    Color.black.opacity(0.58),
-                    Color.black.opacity(0.48)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            ),
-            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(.white.opacity(0.08), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.28), radius: 28, x: 0, y: 14)
+        .padding(.top, 26)
+        .frame(width: 200, height: 200)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(Color.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .environment(\.colorScheme, .dark)
     }
+
+    @ViewBuilder
+    private var symbol: some View {
+        if muted {
+            Image(systemName: "speaker.slash.fill")
+        } else {
+            Image(systemName: "speaker.wave.3.fill", variableValue: progress)
+        }
+    }
+
+    private var progress: Double { min(max(payload.progress ?? 0, 0), 1) }
+
+    private var muted: Bool { payload.systemImage.contains("slash") || progress == 0 }
 
     private var filledSegments: Int {
-        let progress = min(max(payload.progress ?? 0, 0), 1)
-        guard progress > 0 else { return 0 }
-        return max(1, Int((progress * Double(segmentCount)).rounded(.up)))
-    }
-}
-
-// The Mac's own volume / brightness bezel, from the private OSD framework.
-// MonitorControl shows brightness with it, so volume shown here looks the same
-// and sits in the same place instead of in a bezel drawn by this app. Returns
-// false where the framework or the method is missing, and the app's own bezel
-// is shown instead.
-@MainActor
-private enum SystemOSD {
-    private typealias ShowImage = @convention(c) (
-        AnyObject, Selector, Int64, UInt32, UInt32, UInt32, UInt32, UInt32, Bool
-    ) -> Void
-
-    private static let selector = NSSelectorFromString(
-        "showImage:onDisplayID:priority:msecUntilFade:filledChiclets:totalChiclets:locked:"
-    )
-    private static let manager: (AnyObject, ShowImage)? = {
-        guard dlopen("/System/Library/PrivateFrameworks/OSD.framework/OSD", RTLD_NOW) != nil,
-              let type = NSClassFromString("OSDManager") as? NSObject.Type,
-              type.responds(to: NSSelectorFromString("sharedManager")),
-              let shared = type.perform(NSSelectorFromString("sharedManager"))?.takeUnretainedValue(),
-              let method = class_getInstanceMethod(Swift.type(of: shared), selector)
-        else { return nil }
-        return (shared, unsafeBitCast(method_getImplementation(method), to: ShowImage.self))
-    }()
-
-    // Image numbers in OSDManager: 3 speaker, 4 speaker muted.
-    static func show(_ payload: ActionOverlayPayload) -> Bool {
-        guard let (shared, showImage) = manager else { return false }
-        let progress = min(max(payload.progress ?? 0, 0), 1)
-        let muted = payload.systemImage.contains("slash") || progress == 0
-        let chiclets = UInt32((progress * 16).rounded())
-        let screen = NSScreen.main ?? NSScreen.screens.first
-        let displayID = (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
-            ?? CGMainDisplayID()
-        showImage(shared, selector, muted ? 4 : 3, displayID, 0x1F4, 1000, muted ? 0 : chiclets, 16, false)
-        return true
+        guard !muted else { return 0 }
+        return max(1, Int((progress * Double(segmentCount)).rounded()))
     }
 }
 
@@ -2908,9 +2872,12 @@ private final class OverlayPresenter {
                 y: screenFrame.maxY - size.height - 34
             )
         case .macVolume:
+            // Where the Mac's own bezel sits: centred, 140 pt above the bottom
+            // of the screen (measured on macOS 27.2).
+            let frame = (NSScreen.main ?? NSScreen.screens.first)?.frame ?? screenFrame
             origin = NSPoint(
-                x: screenFrame.midX - size.width / 2,
-                y: screenFrame.midY - size.height / 2
+                x: frame.midX - size.width / 2,
+                y: frame.minY + 140
             )
         }
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
@@ -2922,7 +2889,7 @@ private final class OverlayPresenter {
         case .action:
             return NSSize(width: 310, height: payload.progress == nil ? 88 : 108)
         case .macVolume:
-            return NSSize(width: 228, height: 228)
+            return NSSize(width: 200, height: 200)
         }
     }
 
