@@ -2015,25 +2015,47 @@ private struct ContentView: View {
             .foregroundStyle(.secondary)
             .fixedSize()
 
-        Picker("Template", selection: $selectedTemplate) {
+        // Clicking a template applies it to the profile on screen; the filled
+        // button is the template that profile's actions match (none once they
+        // have been changed by hand). Before, the highlight was only a choice
+        // waiting for "Apply" and read as if it were in force. Plain buttons,
+        // not a segmented Picker: a Picker's selection binding is also set by
+        // SwiftUI itself, and here a set writes the profile.
+        HStack(spacing: 4) {
             ForEach(ActionTemplate.allCases) { template in
-                Text(template.title).tag(template)
+                let button = Button(template.title) {
+                    selectedTemplate = template
+                    store.applyTemplate(template, modifierMode: selectedModifierMode)
+                }
+                .help(template.subtitle)
+                if appliedTemplate == template {
+                    button.buttonStyle(.borderedProminent)
+                } else {
+                    button.buttonStyle(.bordered)
+                }
             }
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
         .fixedSize()
-        .help(selectedTemplate.subtitle)
+
+        Text(appliedTemplate?.subtitle ?? "Custom actions, no template")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+    }
+
+    private var appliedTemplate: ActionTemplate? {
+        ActionTemplate.allCases.first { template in
+            let actions = templateActions(template)
+            return KnobInput.allCases.allSatisfy { input in
+                let current = store.actionBinding(input, modifierMode: selectedModifierMode).wrappedValue
+                return (current.keys ?? []).map { $0.lowercased() } == (actions[input.rawValue]?.keys ?? []).map { $0.lowercased() }
+            }
+        }
     }
 
     @ViewBuilder
     private var templateButtons: some View {
-        Button("Apply to current profile") {
-            store.applyTemplate(selectedTemplate, modifierMode: selectedModifierMode)
-        }
-        .fixedSize()
-
-        Button("Create for frontmost app and apply") {
+        Button("Add frontmost app as \(selectedTemplate.title)") {
             store.addCurrentApp(template: selectedTemplate, modifierMode: selectedModifierMode)
         }
         .fixedSize()
