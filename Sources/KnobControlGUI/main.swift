@@ -1382,6 +1382,10 @@ private final class KnobService: ObservableObject {
         if overlay.style == .macVolume {
             OverlayPresenter.shared.show(overlay)
         }
+        if result.ok, let keys = action.keys, keys.count == 1,
+           ["brightness_up", "brightness_down"].contains(keys[0].lowercased()) {
+            BrightnessBezel.show(up: keys[0].lowercased() == "brightness_up")
+        }
     }
 
     private func currentAppContext() -> AppContext {
@@ -2745,7 +2749,7 @@ private struct MacVolumeOverlayView: View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
             symbol
-                .font(.system(size: 78, weight: .thin))
+                .font(.system(size: 78, weight: .light))
                 .foregroundStyle(.white.opacity(0.88))
                 .frame(height: 96)
             Spacer(minLength: 0)
@@ -2771,7 +2775,9 @@ private struct MacVolumeOverlayView: View {
 
     @ViewBuilder
     private var symbol: some View {
-        if muted {
+        if isBrightness {
+            SunSymbol(level: progress)
+        } else if muted {
             Image(systemName: "speaker.slash.fill")
         } else {
             Image(systemName: "speaker.wave.3.fill", variableValue: progress)
@@ -2780,11 +2786,107 @@ private struct MacVolumeOverlayView: View {
 
     private var progress: Double { min(max(payload.progress ?? 0, 0), 1) }
 
-    private var muted: Bool { payload.systemImage.contains("slash") || progress == 0 }
+    private var isBrightness: Bool { payload.systemImage.hasPrefix("sun") }
+
+    private var muted: Bool { !isBrightness && (payload.systemImage.contains("slash") || progress == 0) }
 
     private var filledSegments: Int {
-        guard !muted else { return 0 }
+        guard !muted, progress > 0 else { return 0 }
         return max(1, Int((progress * Double(segmentCount)).rounded()))
+    }
+}
+
+// MonitorControl draws the Mac's brightness bezel, whose sun never changes.
+// This shows the app's bezel over it instead, with the sun's rays following
+// the level MonitorControl saves as value16(<display>) in its preferences
+// (0...1, in 1/16 steps; read live on macOS 27.2 with MonitorControl 4.4).
+// Without MonitorControl nothing is shown here and its own bezel stays.
+@MainActor
+private enum BrightnessBezel {
+    private static let domain = "app.monitorcontrol.MonitorControl" as CFString
+    private static var lastLevel: Double?
+
+    static func show(up: Bool) {
+        guard let before = level() else { return }
+        // Shown at once with the expected level, so the Mac's bezel never
+        // shows first, then with the level MonitorControl saved.
+        let guess = min(max((lastLevel ?? before) + (up ? 1 : -1) / 16, 0), 1)
+        lastLevel = guess
+        present(guess)
+        for delay in [0.15, 0.45] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                MainActor.assumeIsolated {
+                    guard let read = level() else { return }
+                    lastLevel = read
+                    present(read)
+                }
+            }
+        }
+    }
+
+    private static func present(_ level: Double) {
+        OverlayPresenter.shared.show(ActionOverlayPayload(
+            title: "Brightness \(Int((level * 100).rounded()))%",
+            subtitle: "Brightness",
+            systemImage: "sun.max",
+            tint: .accentColor,
+            progress: level,
+            ok: true,
+            style: .macVolume
+        ))
+    }
+
+    // The level of the display that changed last, or of the only one.
+    private static var previous: [String: Double] = [:]
+    private static func level() -> Double? {
+        CFPreferencesAppSynchronize(domain)
+        guard let keys = CFPreferencesCopyKeyList(domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? [String] else {
+            return nil
+        }
+        var values: [String: Double] = [:]
+        for key in keys where key.hasPrefix("value16(") {
+            let raw = CFPreferencesCopyAppValue(key as CFString, domain)
+            if let number = raw as? NSNumber {
+                values[key] = number.doubleValue
+            } else if let text = raw as? String, let value = Double(text) {
+                values[key] = value
+            }
+        }
+        guard !values.isEmpty else { return nil }
+        let changed = values.first { previous[$0.key] != nil && previous[$0.key] != $0.value }
+        previous = values
+        return changed?.value ?? values.sorted { $0.key < $1.key }.first?.value
+    }
+}
+
+// The sun of the brightness bezel. SF Symbols' sun.max ignores a variable
+// value, so it is drawn here: its rays light up one by one with the level,
+// as the speaker's arcs do with the volume.
+private struct SunSymbol: View {
+    let level: Double
+    private let rays = 8
+
+    var body: some View {
+        Canvas { context, size in
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let side = min(size.width, size.height)
+            let lit = level <= 0 ? 0 : max(1, Int((level * Double(rays)).rounded(.up)))
+            let style = StrokeStyle(lineWidth: side * 0.045, lineCap: .round)
+            context.stroke(
+                Path(ellipseIn: CGRect(x: center.x - side * 0.17, y: center.y - side * 0.17, width: side * 0.34, height: side * 0.34)),
+                with: .color(.white),
+                style: style
+            )
+            for index in 0..<rays {
+                // Clockwise from the top.
+                let angle = -Double.pi / 2 + Double(index) * 2 * .pi / Double(rays)
+                var ray = Path()
+                ray.move(to: CGPoint(x: center.x + cos(angle) * side * 0.29, y: center.y + sin(angle) * side * 0.29))
+                ray.addLine(to: CGPoint(x: center.x + cos(angle) * side * 0.42, y: center.y + sin(angle) * side * 0.42))
+                context.stroke(ray, with: .color(.white.opacity(index < lit ? 1 : 0.28)), style: style)
+            }
+        }
+        .frame(width: 84, height: 84)
     }
 }
 
@@ -2847,7 +2949,8 @@ private final class OverlayPresenter {
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        panel.level = .statusBar
+        // Above the Mac's own bezel, which it covers (a level of 1000 did not).
+        panel.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
 
         let hostingView = NSHostingView(rootView: ActionOverlayView(payload: payload))
@@ -2898,7 +3001,8 @@ private final class OverlayPresenter {
         case .action:
             return 1.6
         case .macVolume:
-            return 1.15
+            // Outlasts the Mac's own brightness bezel underneath.
+            return 1.8
         }
     }
 }
