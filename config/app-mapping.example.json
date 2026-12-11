@@ -3,27 +3,37 @@
     "rotate_left": {
       "type": "key",
       "description": "Volume down",
-      "keys": ["volume_down"]
+      "keys": [
+        "volume_down"
+      ]
     },
     "rotate_right": {
       "type": "key",
       "description": "Volume up",
-      "keys": ["volume_up"]
+      "keys": [
+        "volume_up"
+      ]
     },
     "press": {
       "type": "key",
       "description": "Play / Pause",
-      "keys": ["play_pause"]
+      "keys": [
+        "play_pause"
+      ]
     },
     "press_rotate_left": {
-      "type": "shortcut",
-      "description": "Previous media item",
-      "keys": ["previous_track"]
+      "type": "key",
+      "description": "Brightness down",
+      "keys": [
+        "brightness_down"
+      ]
     },
     "press_rotate_right": {
-      "type": "shortcut",
-      "description": "Next media item",
-      "keys": ["next_track"]
+      "type": "key",
+      "description": "Brightness up",
+      "keys": [
+        "brightness_up"
+      ]
     }
   },
   "apps": {
@@ -31,189 +41,291 @@
       "rotate_left": {
         "type": "shortcut",
         "description": "Previous command in history",
-        "keys": ["up"]
+        "keys": [
+          "up"
+        ]
       },
       "rotate_right": {
         "type": "shortcut",
         "description": "Next command in history",
-        "keys": ["down"]
+        "keys": [
+          "down"
+        ]
       },
       "press": {
         "type": "shortcut",
         "description": "Return",
-        "keys": ["return"]
+        "keys": [
+          "return"
+        ]
       },
       "press_rotate_left": {
         "type": "shortcut",
         "description": "Move to line start",
-        "keys": ["control", "a"]
+        "keys": [
+          "control",
+          "a"
+        ]
       },
       "press_rotate_right": {
         "type": "shortcut",
         "description": "Move to line end",
-        "keys": ["control", "e"]
+        "keys": [
+          "control",
+          "e"
+        ]
       }
     },
     "com.google.Chrome": {
       "rotate_left": {
         "type": "shortcut",
         "description": "Previous tab",
-        "keys": ["control", "shift", "tab"]
+        "keys": [
+          "control",
+          "shift",
+          "tab"
+        ]
       },
       "rotate_right": {
         "type": "shortcut",
         "description": "Next tab",
-        "keys": ["control", "tab"]
+        "keys": [
+          "control",
+          "tab"
+        ]
       },
       "press": {
         "type": "shortcut",
         "description": "Reload page",
-        "keys": ["command", "r"]
+        "keys": [
+          "command",
+          "r"
+        ]
       },
       "press_rotate_left": {
         "type": "shortcut",
         "description": "Back",
-        "keys": ["command", "["]
+        "keys": [
+          "command",
+          "["
+        ]
       },
       "press_rotate_right": {
         "type": "shortcut",
         "description": "Forward",
-        "keys": ["command", "]"]
+        "keys": [
+          "command",
+          "]"
+        ]
       }
     },
     "company.thebrowser.Browser": {
       "rotate_left": {
         "type": "shortcut",
         "description": "Previous tab",
-        "keys": ["control", "shift", "tab"]
+        "keys": [
+          "control",
+          "shift",
+          "tab"
+        ]
       },
       "rotate_right": {
         "type": "shortcut",
         "description": "Next tab",
-        "keys": ["control", "tab"]
+        "keys": [
+          "control",
+          "tab"
+        ]
       },
       "press": {
         "type": "shortcut",
         "description": "Reload page",
-        "keys": ["command", "r"]
+        "keys": [
+          "command",
+          "r"
+        ]
       },
       "press_rotate_left": {
         "type": "shortcut",
         "description": "Back",
-        "keys": ["command", "["]
+        "keys": [
+          "command",
+          "["
+        ]
       },
       "press_rotate_right": {
         "type": "shortcut",
         "description": "Forward",
-        "keys": ["command", "]"]
+        "keys": [
+          "command",
+          "]"
+        ]
       }
     },
     "com.microsoft.VSCode": {
       "rotate_left": {
         "type": "shortcut",
         "description": "Previous editor",
-        "keys": ["command", "shift", "["]
+        "keys": [
+          "command",
+          "shift",
+          "["
+        ]
       },
       "rotate_right": {
         "type": "shortcut",
         "description": "Next editor",
-        "keys": ["command", "shift", "]"]
+        "keys": [
+          "command",
+          "shift",
+          "]"
+        ]
       },
       "press": {
         "type": "shortcut",
         "description": "Open command palette",
-        "keys": ["command", "shift", "p"]
+        "keys": [
+          "command",
+          "shift",
+          "p"
+        ]
       },
       "press_rotate_left": {
         "type": "shortcut",
         "description": "Previous problem",
-        "keys": ["f8"]
+        "keys": [
+          "shift",
+          "f8"
+        ]
       },
       "press_rotate_right": {
         "type": "shortcut",
         "description": "Next problem",
-        "keys": ["shift", "f8"]
+        "keys": [
+          "f8"
+        ]
       }
     },
     "com.todesktop.230313mzl4w4u92": {
       "rotate_left": {
         "type": "shortcut",
         "description": "Previous editor",
-        "keys": ["command", "shift", "["]
+        "keys": [
+          "command",
+          "shift",
+          "["
+        ]
       },
       "rotate_right": {
         "type": "shortcut",
         "description": "Next editor",
-        "keys": ["command", "shift", "]"]
+        "keys": [
+          "command",
+          "shift",
+          "]"
+        ]
       },
       "press": {
         "type": "shortcut",
         "description": "Open command palette",
-        "keys": ["command", "shift", "p"]
+        "keys": [
+          "command",
+          "shift",
+          "p"
+        ]
       },
       "press_rotate_left": {
         "type": "shortcut",
         "description": "Previous problem",
-        "keys": ["f8"]
+        "keys": [
+          "shift",
+          "f8"
+        ]
       },
       "press_rotate_right": {
         "type": "shortcut",
         "description": "Next problem",
-        "keys": ["shift", "f8"]
+        "keys": [
+          "f8"
+        ]
       }
     },
     "com.adobe.Photoshop": {
       "rotate_left": {
         "type": "shortcut",
         "description": "Smaller brush",
-        "keys": ["["]
+        "keys": [
+          "["
+        ]
       },
       "rotate_right": {
         "type": "shortcut",
         "description": "Larger brush",
-        "keys": ["]"]
+        "keys": [
+          "]"
+        ]
       },
       "press": {
         "type": "shortcut",
         "description": "Switch to brush tool",
-        "keys": ["b"]
+        "keys": [
+          "b"
+        ]
       },
       "press_rotate_left": {
         "type": "shortcut",
         "description": "Lower brush hardness",
-        "keys": ["shift", "["]
+        "keys": [
+          "shift",
+          "["
+        ]
       },
       "press_rotate_right": {
         "type": "shortcut",
         "description": "Higher brush hardness",
-        "keys": ["shift", "]"]
+        "keys": [
+          "shift",
+          "]"
+        ]
       }
     },
     "com.blackmagic-design.DaVinciResolve": {
       "rotate_left": {
         "type": "shortcut",
         "description": "Timeline step back",
-        "keys": ["left"]
+        "keys": [
+          "left"
+        ]
       },
       "rotate_right": {
         "type": "shortcut",
         "description": "Timeline step forward",
-        "keys": ["right"]
+        "keys": [
+          "right"
+        ]
       },
       "press": {
         "type": "shortcut",
         "description": "Play / Pause",
-        "keys": ["space"]
+        "keys": [
+          "space"
+        ]
       },
       "press_rotate_left": {
         "type": "shortcut",
         "description": "Timeline big step back",
-        "keys": ["shift", "left"]
+        "keys": [
+          "shift",
+          "left"
+        ]
       },
       "press_rotate_right": {
         "type": "shortcut",
         "description": "Timeline big step forward",
-        "keys": ["shift", "right"]
+        "keys": [
+          "shift",
+          "right"
+        ]
       }
     }
   }

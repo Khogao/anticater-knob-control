@@ -588,7 +588,9 @@ private final class ConfigStore: ObservableObject {
         guard !trimmed.isEmpty else { return }
 
         if config.apps[trimmed] == nil {
-            config.apps[trimmed] = defaultActions()
+            // A new app starts as a copy of Global default, so the knob keeps
+            // working in it until its own actions are set.
+            config.apps[trimmed] = config.global
         }
         selectedProfile = .app(trimmed)
         status = "Added \(trimmed)"
@@ -623,7 +625,7 @@ private final class ConfigStore: ObservableObject {
             if modifierMode == .none {
                 config.apps[bundleID] = actions
             } else {
-                var appActions = config.apps[bundleID] ?? defaultActions()
+                var appActions = config.apps[bundleID] ?? config.global
                 appActions = merging(actions, into: appActions, modifierMode: modifierMode)
                 config.apps[bundleID] = appActions
             }
@@ -4237,16 +4239,12 @@ private func knobInput(page: UInt32, usage: UInt32, intValue: Int, timestamp: UI
     }
 }
 
-private func defaultActions() -> [String: ActionConfig] {
-    var actions: [String: ActionConfig] = [:]
-    for input in KnobInput.allCases {
-        actions[input.rawValue] = ActionConfig.empty()
-    }
-    return actions
-}
-
+// Volume on the knob, screen brightness on press + rotate.
 private func globalDefaultActions() -> [String: ActionConfig] {
-    templateActions(.media)
+    var actions = templateActions(.media)
+    actions[KnobInput.pressRotateLeft.rawValue] = ActionConfig(type: "key", description: "Brightness Down", keys: ["brightness_down"], button: nil, clicks: nil, dx: nil, dy: nil, command: nil)
+    actions[KnobInput.pressRotateRight.rawValue] = ActionConfig(type: "key", description: "Brightness Up", keys: ["brightness_up"], button: nil, clicks: nil, dx: nil, dy: nil, command: nil)
+    return actions
 }
 
 private func templateActions(_ template: ActionTemplate) -> [String: ActionConfig] {
@@ -4264,8 +4262,9 @@ private func templateActions(_ template: ActionTemplate) -> [String: ActionConfi
             KnobInput.rotateLeft.rawValue: shortcut("Previous editor", ["command", "shift", "["]),
             KnobInput.rotateRight.rawValue: shortcut("Next editor", ["command", "shift", "]"]),
             KnobInput.press.rawValue: shortcut("Command palette", ["command", "shift", "p"]),
-            KnobInput.pressRotateLeft.rawValue: shortcut("Previous problem", ["f8"]),
-            KnobInput.pressRotateRight.rawValue: shortcut("Next problem", ["shift", "f8"])
+            // VS Code: F8 goes to the next problem, Shift+F8 to the previous.
+            KnobInput.pressRotateLeft.rawValue: shortcut("Previous problem", ["shift", "f8"]),
+            KnobInput.pressRotateRight.rawValue: shortcut("Next problem", ["f8"])
         ]
     case .media:
         return [
