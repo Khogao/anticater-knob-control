@@ -2868,22 +2868,23 @@ private struct SunSymbol: View {
     private let rays = 8
 
     // Sizes in points, measured on the Mac's own brightness bezel (macOS
-    // 27.2, the one the keyboard's brightness keys show): ring 23 pt across
-    // its outer edge, rays from 32 to 55 pt from the centre, 6 pt lines.
+    // 27.2, the one the keyboard's brightness keys show): ring 23.75 pt in
+    // outer radius, rays from 32.25 to 55.75 pt from the centre, 6 pt lines,
+    // centre 3 pt above the speaker symbol's.
     // The rays are that long at 100% and shrink to a dot at 0.
     var body: some View {
         Canvas { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let line: CGFloat = 6
             let style = StrokeStyle(lineWidth: line, lineCap: .round)
-            let ring: CGFloat = 23 - line / 2
+            let ring: CGFloat = 23.75 - line / 2
             context.stroke(
                 Path(ellipseIn: CGRect(x: center.x - ring, y: center.y - ring, width: ring * 2, height: ring * 2)),
                 with: .color(bezelContentColor),
                 style: style
             )
-            let inner: CGFloat = 32 + line / 2
-            let outer = inner + (55 - line / 2 - inner) * CGFloat(min(max(level, 0), 1))
+            let inner: CGFloat = 32.25 + line / 2
+            let outer = inner + (55.75 - line / 2 - inner) * CGFloat(min(max(level, 0), 1))
             for index in 0..<rays {
                 let angle = -Double.pi / 2 + Double(index) * 2 * .pi / Double(rays)
                 var ray = Path()
@@ -2893,6 +2894,7 @@ private struct SunSymbol: View {
             }
         }
         .frame(width: 116, height: 116)
+        .offset(y: -3)
     }
 }
 
