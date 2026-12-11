@@ -135,6 +135,7 @@ private enum ActionType: String, CaseIterable, Identifiable, Codable {
 }
 
 private enum ActionTemplate: String, CaseIterable, Identifiable {
+    case global
     case browser
     case coding
     case media
@@ -145,6 +146,7 @@ private enum ActionTemplate: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .global: return "Global"
         case .browser: return "Browser"
         case .coding: return "Code"
         case .media: return "Media"
@@ -155,6 +157,7 @@ private enum ActionTemplate: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
+        case .global: return "Volume, play/pause, screen brightness on press + rotate"
         case .browser: return "Volume, play/pause, previous/next tab on press + rotate"
         case .coding: return "Editor switching, command palette, problem navigation"
         case .media: return "Volume, play/pause, previous/next track"
@@ -1807,7 +1810,7 @@ private struct ContentView: View {
     @EnvironmentObject private var knobService: KnobService
     @EnvironmentObject private var appCatalog: AppCatalog
     @State private var newBundleID = ""
-    @State private var selectedTemplate: ActionTemplate = .browser
+    @State private var selectedTemplate: ActionTemplate = .global
     @State private var selectedModifierMode: ModifierMode = .none
     @State private var newTitleText = ""
     @ObservedObject private var loginItem = LoginItem.shared
@@ -4261,16 +4264,18 @@ private func knobInput(page: UInt32, usage: UInt32, intValue: Int, timestamp: UI
     }
 }
 
-// Volume on the knob, screen brightness on press + rotate.
 private func globalDefaultActions() -> [String: ActionConfig] {
-    var actions = templateActions(.media)
-    actions[KnobInput.pressRotateLeft.rawValue] = ActionConfig(type: "key", description: "Brightness Down", keys: ["brightness_down"], button: nil, clicks: nil, dx: nil, dy: nil, command: nil)
-    actions[KnobInput.pressRotateRight.rawValue] = ActionConfig(type: "key", description: "Brightness Up", keys: ["brightness_up"], button: nil, clicks: nil, dx: nil, dy: nil, command: nil)
-    return actions
+    templateActions(.global)
 }
 
 private func templateActions(_ template: ActionTemplate) -> [String: ActionConfig] {
     switch template {
+    case .global:
+        // Volume on the knob, screen brightness on press + rotate.
+        var actions = templateActions(.media)
+        actions[KnobInput.pressRotateLeft.rawValue] = ActionConfig(type: "key", description: "Brightness Down", keys: ["brightness_down"], button: nil, clicks: nil, dx: nil, dy: nil, command: nil)
+        actions[KnobInput.pressRotateRight.rawValue] = ActionConfig(type: "key", description: "Brightness Up", keys: ["brightness_up"], button: nil, clicks: nil, dx: nil, dy: nil, command: nil)
+        return actions
     case .browser:
         // Volume stays on the knob; press + rotate walks the tabs.
         var actions = templateActions(.media)
