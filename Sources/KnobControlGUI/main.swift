@@ -1379,7 +1379,7 @@ private final class KnobService: ObservableObject {
             progress: nil,
             ok: result.ok
         )
-        if overlay.style == .macVolume {
+        if overlay.style == .macVolume, !SystemOSD.show(overlay) {
             OverlayPresenter.shared.show(overlay)
         }
     }
@@ -2783,6 +2783,44 @@ private struct MacVolumeOverlayView: View {
         let progress = min(max(payload.progress ?? 0, 0), 1)
         guard progress > 0 else { return 0 }
         return max(1, Int((progress * Double(segmentCount)).rounded(.up)))
+    }
+}
+
+// The Mac's own volume / brightness bezel, from the private OSD framework.
+// MonitorControl shows brightness with it, so volume shown here looks the same
+// and sits in the same place instead of in a bezel drawn by this app. Returns
+// false where the framework or the method is missing, and the app's own bezel
+// is shown instead.
+@MainActor
+private enum SystemOSD {
+    private typealias ShowImage = @convention(c) (
+        AnyObject, Selector, Int64, UInt32, UInt32, UInt32, UInt32, UInt32, Bool
+    ) -> Void
+
+    private static let selector = NSSelectorFromString(
+        "showImage:onDisplayID:priority:msecUntilFade:filledChiclets:totalChiclets:locked:"
+    )
+    private static let manager: (AnyObject, ShowImage)? = {
+        guard dlopen("/System/Library/PrivateFrameworks/OSD.framework/OSD", RTLD_NOW) != nil,
+              let type = NSClassFromString("OSDManager") as? NSObject.Type,
+              type.responds(to: NSSelectorFromString("sharedManager")),
+              let shared = type.perform(NSSelectorFromString("sharedManager"))?.takeUnretainedValue(),
+              let method = class_getInstanceMethod(Swift.type(of: shared), selector)
+        else { return nil }
+        return (shared, unsafeBitCast(method_getImplementation(method), to: ShowImage.self))
+    }()
+
+    // Image numbers in OSDManager: 3 speaker, 4 speaker muted.
+    static func show(_ payload: ActionOverlayPayload) -> Bool {
+        guard let (shared, showImage) = manager else { return false }
+        let progress = min(max(payload.progress ?? 0, 0), 1)
+        let muted = payload.systemImage.contains("slash") || progress == 0
+        let chiclets = UInt32((progress * 16).rounded())
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        let displayID = (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+            ?? CGMainDisplayID()
+        showImage(shared, selector, muted ? 4 : 3, displayID, 0x1F4, 1000, muted ? 0 : chiclets, 16, false)
+        return true
     }
 }
 
