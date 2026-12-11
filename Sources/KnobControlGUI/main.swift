@@ -2766,7 +2766,7 @@ private struct MacVolumeOverlayView: View {
                 .foregroundStyle(bezelContentColor)
                 .frame(height: 96)
                 // The Mac's bezel centres its symbol 87 pt from the top.
-                .offset(y: -10)
+                .offset(y: -9)
             Spacer(minLength: 0)
             HStack(spacing: 1) {
                 ForEach(0..<segmentCount, id: \.self) { index in
@@ -2775,10 +2775,11 @@ private struct MacVolumeOverlayView: View {
                 }
             }
             .padding(1)
-            .frame(height: 9)
+            // The Mac's track: 8 pt tall, bottom edge 20 pt above the box's.
+            .frame(height: 8)
             .background(Color.black.opacity(0.28))
             .padding(.horizontal, 20)
-            .padding(.bottom, 17)
+            .padding(.bottom, 20)
             .accessibilityLabel(payload.title)
         }
         .padding(.top, 26)
