@@ -141,6 +141,9 @@ private enum ActionTemplate: String, CaseIterable, Identifiable {
     case undo
     case desktops
     case reader
+    case word
+    case excel
+    case powerpoint
     case coding
     case media
     case design
@@ -155,6 +158,9 @@ private enum ActionTemplate: String, CaseIterable, Identifiable {
         case .undo: return "Undo"
         case .desktops: return "Desktops"
         case .reader: return "Reader"
+        case .word: return "Word"
+        case .excel: return "Excel"
+        case .powerpoint: return "PowerPoint"
         case .browser: return "Browser"
         case .coding: return "Code"
         case .media: return "Media"
@@ -170,6 +176,9 @@ private enum ActionTemplate: String, CaseIterable, Identifiable {
         case .undo: return "Undo/redo like a time dial, press to save, volume on press + rotate"
         case .desktops: return "Desktop to desktop, press for Mission Control, the app's windows on press + rotate"
         case .reader: return "Scroll, press for next page, top/bottom on press + rotate"
+        case .word: return "Scroll, press to save, font size on press + rotate"
+        case .excel: return "Row up/down, press to save, previous/next sheet on press + rotate"
+        case .powerpoint: return "Previous/next slide, press to play from this slide, volume on press + rotate"
         case .browser: return "Volume, play/pause, previous/next tab on press + rotate"
         case .coding: return "Editor switching, command palette, problem navigation"
         case .media: return "Volume, play/pause, previous/next track"
@@ -3166,7 +3175,7 @@ private enum ActionExecutor {
             // A real arrow key carries the Fn and keypad flags; without them
             // macOS's own shortcuts (Control+arrow between desktops) ignore it.
             var keyFlags = flags
-            if (123...126).contains(keyCode) {
+            if (123...126).contains(keyCode) || [115, 116, 119, 121].contains(keyCode) {
                 keyFlags.insert(.maskSecondaryFn)
                 keyFlags.insert(.maskNumericPad)
             }
@@ -3520,6 +3529,7 @@ private let keyCodesByName: [String: CGKeyCode] = [
     ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, "tab": 48, "space": 49,
     "`": 50, "delete": 51, "backspace": 51, "escape": 53, "esc": 53,
     "left": 123, "right": 124, "down": 125, "up": 126,
+    "home": 115, "pageup": 116, "end": 119, "pagedown": 121,
     "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
     "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111
 ]
@@ -4332,6 +4342,34 @@ private func templateActions(_ template: ActionTemplate) -> [String: ActionConfi
             KnobInput.press.rawValue: shortcut("Next page", ["space"]),
             KnobInput.pressRotateLeft.rawValue: shortcut("Top", ["command", "up"]),
             KnobInput.pressRotateRight.rawValue: shortcut("Bottom", ["command", "down"])
+        ]
+    case .word:
+        // Word for Mac: Cmd+[ / Cmd+] change the font size by one point.
+        return [
+            KnobInput.rotateLeft.rawValue: ActionConfig(type: "scroll", description: "Scroll up", keys: nil, button: nil, clicks: nil, dx: 0, dy: 3, command: nil),
+            KnobInput.rotateRight.rawValue: ActionConfig(type: "scroll", description: "Scroll down", keys: nil, button: nil, clicks: nil, dx: 0, dy: -3, command: nil),
+            KnobInput.press.rawValue: shortcut("Save", ["command", "s"]),
+            KnobInput.pressRotateLeft.rawValue: shortcut("Font size down", ["command", "["]),
+            KnobInput.pressRotateRight.rawValue: shortcut("Font size up", ["command", "]"])
+        ]
+    case .excel:
+        // Excel for Mac: Control+Page Up / Page Down between sheets.
+        return [
+            KnobInput.rotateLeft.rawValue: shortcut("Row up", ["up"]),
+            KnobInput.rotateRight.rawValue: shortcut("Row down", ["down"]),
+            KnobInput.press.rawValue: shortcut("Save", ["command", "s"]),
+            KnobInput.pressRotateLeft.rawValue: shortcut("Previous sheet", ["control", "pageup"]),
+            KnobInput.pressRotateRight.rawValue: shortcut("Next sheet", ["control", "pagedown"])
+        ]
+    case .powerpoint:
+        // PowerPoint for Mac: Page Up/Down change slide while editing and in
+        // the show; Cmd+Return plays from the current slide.
+        return [
+            KnobInput.rotateLeft.rawValue: shortcut("Previous slide", ["pageup"]),
+            KnobInput.rotateRight.rawValue: shortcut("Next slide", ["pagedown"]),
+            KnobInput.press.rawValue: shortcut("Play from this slide", ["command", "return"]),
+            KnobInput.pressRotateLeft.rawValue: volumeAction(up: false),
+            KnobInput.pressRotateRight.rawValue: volumeAction(up: true)
         ]
     case .browser:
         // Volume stays on the knob; press + rotate walks the tabs.
