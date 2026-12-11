@@ -137,6 +137,10 @@ private enum ActionType: String, CaseIterable, Identifiable, Codable {
 private enum ActionTemplate: String, CaseIterable, Identifiable {
     case global
     case browser
+    case zoom
+    case undo
+    case desktops
+    case reader
     case coding
     case media
     case design
@@ -147,6 +151,10 @@ private enum ActionTemplate: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .global: return "Global"
+        case .zoom: return "Zoom"
+        case .undo: return "Undo"
+        case .desktops: return "Desktops"
+        case .reader: return "Reader"
         case .browser: return "Browser"
         case .coding: return "Code"
         case .media: return "Media"
@@ -158,6 +166,10 @@ private enum ActionTemplate: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .global: return "Volume, play/pause, screen brightness on press + rotate"
+        case .zoom: return "Zoom out/in, press for actual size, volume on press + rotate"
+        case .undo: return "Undo/redo like a time dial, press to save, volume on press + rotate"
+        case .desktops: return "Desktop to desktop, press for Mission Control, the app's windows on press + rotate"
+        case .reader: return "Scroll, press for next page, top/bottom on press + rotate"
         case .browser: return "Volume, play/pause, previous/next tab on press + rotate"
         case .coding: return "Editor switching, command palette, problem navigation"
         case .media: return "Volume, play/pause, previous/next track"
@@ -2051,7 +2063,10 @@ private struct ContentView: View {
             let actions = templateActions(template)
             return KnobInput.allCases.allSatisfy { input in
                 let current = store.actionBinding(input, modifierMode: selectedModifierMode).wrappedValue
-                return (current.keys ?? []).map { $0.lowercased() } == (actions[input.rawValue]?.keys ?? []).map { $0.lowercased() }
+                let wanted = actions[input.rawValue]
+                return (current.keys ?? []).map { $0.lowercased() } == (wanted?.keys ?? []).map { $0.lowercased() }
+                    && (current.type == "scroll") == (wanted?.type == "scroll")
+                    && (current.type != "scroll" || (current.dy ?? 0) == (wanted?.dy ?? 0))
             }
         }
     }
@@ -3148,8 +3163,15 @@ private enum ActionExecutor {
         }
 
         for keyCode in keyCodes {
-            sendKey(keyCode, down: true, flags: flags)
-            sendKey(keyCode, down: false, flags: flags)
+            // A real arrow key carries the Fn and keypad flags; without them
+            // macOS's own shortcuts (Control+arrow between desktops) ignore it.
+            var keyFlags = flags
+            if (123...126).contains(keyCode) {
+                keyFlags.insert(.maskSecondaryFn)
+                keyFlags.insert(.maskNumericPad)
+            }
+            sendKey(keyCode, down: true, flags: keyFlags)
+            sendKey(keyCode, down: false, flags: keyFlags)
         }
         return .success()
     }
@@ -4276,6 +4298,41 @@ private func templateActions(_ template: ActionTemplate) -> [String: ActionConfi
         actions[KnobInput.pressRotateLeft.rawValue] = ActionConfig(type: "key", description: "Brightness Down", keys: ["brightness_down"], button: nil, clicks: nil, dx: nil, dy: nil, command: nil)
         actions[KnobInput.pressRotateRight.rawValue] = ActionConfig(type: "key", description: "Brightness Up", keys: ["brightness_up"], button: nil, clicks: nil, dx: nil, dy: nil, command: nil)
         return actions
+    case .zoom:
+        // Cmd -/=/0 zoom in most apps (browsers, Preview, Pages, Figma).
+        return [
+            KnobInput.rotateLeft.rawValue: shortcut("Zoom out", ["command", "-"]),
+            KnobInput.rotateRight.rawValue: shortcut("Zoom in", ["command", "="]),
+            KnobInput.press.rawValue: shortcut("Actual size", ["command", "0"]),
+            KnobInput.pressRotateLeft.rawValue: volumeAction(up: false),
+            KnobInput.pressRotateRight.rawValue: volumeAction(up: true)
+        ]
+    case .undo:
+        return [
+            KnobInput.rotateLeft.rawValue: shortcut("Undo", ["command", "z"]),
+            KnobInput.rotateRight.rawValue: shortcut("Redo", ["command", "shift", "z"]),
+            KnobInput.press.rawValue: shortcut("Save", ["command", "s"]),
+            KnobInput.pressRotateLeft.rawValue: volumeAction(up: false),
+            KnobInput.pressRotateRight.rawValue: volumeAction(up: true)
+        ]
+    case .desktops:
+        // macOS's own shortcuts: Control+arrow between desktops (Spaces),
+        // Control+Up for Mission Control, Command+` through the app's windows.
+        return [
+            KnobInput.rotateLeft.rawValue: shortcut("Desktop to the left", ["control", "left"]),
+            KnobInput.rotateRight.rawValue: shortcut("Desktop to the right", ["control", "right"]),
+            KnobInput.press.rawValue: shortcut("Mission Control", ["control", "up"]),
+            KnobInput.pressRotateLeft.rawValue: shortcut("Previous window of the app", ["command", "shift", "`"]),
+            KnobInput.pressRotateRight.rawValue: shortcut("Next window of the app", ["command", "`"])
+        ]
+    case .reader:
+        return [
+            KnobInput.rotateLeft.rawValue: ActionConfig(type: "scroll", description: "Scroll up", keys: nil, button: nil, clicks: nil, dx: 0, dy: 3, command: nil),
+            KnobInput.rotateRight.rawValue: ActionConfig(type: "scroll", description: "Scroll down", keys: nil, button: nil, clicks: nil, dx: 0, dy: -3, command: nil),
+            KnobInput.press.rawValue: shortcut("Next page", ["space"]),
+            KnobInput.pressRotateLeft.rawValue: shortcut("Top", ["command", "up"]),
+            KnobInput.pressRotateRight.rawValue: shortcut("Bottom", ["command", "down"])
+        ]
     case .browser:
         // Volume stays on the knob; press + rotate walks the tabs.
         var actions = templateActions(.media)
@@ -4316,6 +4373,10 @@ private func templateActions(_ template: ActionTemplate) -> [String: ActionConfi
             KnobInput.pressRotateRight.rawValue: shortcut("Big step forward", ["shift", "right"])
         ]
     }
+}
+
+private func volumeAction(up: Bool) -> ActionConfig {
+    ActionConfig(type: "key", description: up ? "Volume Up" : "Volume Down", keys: [up ? "volume_up" : "volume_down"], button: nil, clicks: nil, dx: nil, dy: nil, command: nil)
 }
 
 private func shortcut(_ description: String, _ keys: [String]) -> ActionConfig {
