@@ -2787,7 +2787,7 @@ private struct MacVolumeOverlayView: View {
         // Measured against the Mac's own bezel over white, grey, black, red
         // and blue: full-screen-UI blur under 45% of near-black lets the
         // desktop through by the same amount (white -> 0.36, black -> 0.11).
-        .background(Color(white: 0.08).opacity(0.2), in: RoundedRectangle(cornerRadius: 20, style: .continuous)) // Phi chose 20%, clearer than the Mac's (0.45)
+        .background(Color(white: 0.08).opacity(0.15), in: RoundedRectangle(cornerRadius: 20, style: .continuous)) // Phi chose 15%, clearer than the Mac's (0.45)
         .background(BezelBlur().clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous)))
         .environment(\.colorScheme, .dark)
     }
