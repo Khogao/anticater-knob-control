@@ -2745,7 +2745,7 @@ private struct MacVolumeOverlayView: View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
             symbol
-                .font(.system(size: 78, weight: .regular))
+                .font(.system(size: 78, weight: .thin))
                 .foregroundStyle(.white.opacity(0.88))
                 .frame(height: 96)
             Spacer(minLength: 0)
