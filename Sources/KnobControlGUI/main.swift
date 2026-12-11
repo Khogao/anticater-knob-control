@@ -2860,8 +2860,7 @@ private enum BrightnessBezel {
 }
 
 // The sun of the brightness bezel. SF Symbols' sun.max ignores a variable
-// value, so it is drawn here: its rays light up one by one with the level,
-// as the speaker's arcs do with the volume.
+// value, so it is drawn here: all eight rays grow longer with the level.
 private struct SunSymbol: View {
     let level: Double
     private let rays = 8
@@ -2870,7 +2869,8 @@ private struct SunSymbol: View {
         Canvas { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let side = min(size.width, size.height)
-            let lit = level <= 0 ? 0 : max(1, Int((level * Double(rays)).rounded(.up)))
+            // From a dot at 0 to full length at 100%.
+            let outer = 0.285 + 0.145 * min(max(level, 0), 1)
             let style = StrokeStyle(lineWidth: side * 0.045, lineCap: .round)
             context.stroke(
                 Path(ellipseIn: CGRect(x: center.x - side * 0.17, y: center.y - side * 0.17, width: side * 0.34, height: side * 0.34)),
@@ -2882,8 +2882,8 @@ private struct SunSymbol: View {
                 let angle = -Double.pi / 2 + Double(index) * 2 * .pi / Double(rays)
                 var ray = Path()
                 ray.move(to: CGPoint(x: center.x + cos(angle) * side * 0.29, y: center.y + sin(angle) * side * 0.29))
-                ray.addLine(to: CGPoint(x: center.x + cos(angle) * side * 0.42, y: center.y + sin(angle) * side * 0.42))
-                context.stroke(ray, with: .color(.white.opacity(index < lit ? 1 : 0.28)), style: style)
+                ray.addLine(to: CGPoint(x: center.x + cos(angle) * side * outer, y: center.y + sin(angle) * side * outer))
+                context.stroke(ray, with: .color(.white), style: style)
             }
         }
         .frame(width: 84, height: 84)
