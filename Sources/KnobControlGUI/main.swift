@@ -2870,8 +2870,9 @@ private struct SunSymbol: View {
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let side = min(size.width, size.height)
             // From a dot at 0 to full length at 100%.
-            let outer = 0.285 + 0.145 * min(max(level, 0), 1)
-            let style = StrokeStyle(lineWidth: side * 0.045, lineCap: .round)
+            let outer = 0.29 + 0.18 * min(max(level, 0), 1)
+            // As thick as the speaker symbol's arcs (about 4.75 pt, measured).
+            let style = StrokeStyle(lineWidth: side * 0.057, lineCap: .round)
             context.stroke(
                 Path(ellipseIn: CGRect(x: center.x - side * 0.17, y: center.y - side * 0.17, width: side * 0.34, height: side * 0.34)),
                 with: .color(.white),
@@ -2886,7 +2887,7 @@ private struct SunSymbol: View {
                 context.stroke(ray, with: .color(.white), style: style)
             }
         }
-        .frame(width: 84, height: 84)
+        .frame(width: 88, height: 88)
     }
 }
 
