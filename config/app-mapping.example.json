@@ -78,6 +78,27 @@
     },
     "com.google.Chrome": {
       "rotate_left": {
+        "type": "key",
+        "description": "Volume down",
+        "keys": [
+          "volume_down"
+        ]
+      },
+      "rotate_right": {
+        "type": "key",
+        "description": "Volume up",
+        "keys": [
+          "volume_up"
+        ]
+      },
+      "press": {
+        "type": "key",
+        "description": "Play / Pause",
+        "keys": [
+          "play_pause"
+        ]
+      },
+      "press_rotate_left": {
         "type": "shortcut",
         "description": "Previous tab",
         "keys": [
@@ -86,41 +107,38 @@
           "tab"
         ]
       },
-      "rotate_right": {
+      "press_rotate_right": {
         "type": "shortcut",
         "description": "Next tab",
         "keys": [
           "control",
           "tab"
-        ]
-      },
-      "press": {
-        "type": "shortcut",
-        "description": "Reload page",
-        "keys": [
-          "command",
-          "r"
-        ]
-      },
-      "press_rotate_left": {
-        "type": "shortcut",
-        "description": "Back",
-        "keys": [
-          "command",
-          "["
-        ]
-      },
-      "press_rotate_right": {
-        "type": "shortcut",
-        "description": "Forward",
-        "keys": [
-          "command",
-          "]"
         ]
       }
     },
     "company.thebrowser.Browser": {
       "rotate_left": {
+        "type": "key",
+        "description": "Volume down",
+        "keys": [
+          "volume_down"
+        ]
+      },
+      "rotate_right": {
+        "type": "key",
+        "description": "Volume up",
+        "keys": [
+          "volume_up"
+        ]
+      },
+      "press": {
+        "type": "key",
+        "description": "Play / Pause",
+        "keys": [
+          "play_pause"
+        ]
+      },
+      "press_rotate_left": {
         "type": "shortcut",
         "description": "Previous tab",
         "keys": [
@@ -129,36 +147,12 @@
           "tab"
         ]
       },
-      "rotate_right": {
+      "press_rotate_right": {
         "type": "shortcut",
         "description": "Next tab",
         "keys": [
           "control",
           "tab"
-        ]
-      },
-      "press": {
-        "type": "shortcut",
-        "description": "Reload page",
-        "keys": [
-          "command",
-          "r"
-        ]
-      },
-      "press_rotate_left": {
-        "type": "shortcut",
-        "description": "Back",
-        "keys": [
-          "command",
-          "["
-        ]
-      },
-      "press_rotate_right": {
-        "type": "shortcut",
-        "description": "Forward",
-        "keys": [
-          "command",
-          "]"
         ]
       }
     },

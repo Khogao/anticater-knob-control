@@ -155,7 +155,7 @@ private enum ActionTemplate: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .browser: return "Tabs, reload, back/forward"
+        case .browser: return "Volume, play/pause, previous/next tab on press + rotate"
         case .coding: return "Editor switching, command palette, problem navigation"
         case .media: return "Volume, play/pause, previous/next track"
         case .design: return "Brush size, hardness, brush tool"
@@ -4272,13 +4272,11 @@ private func globalDefaultActions() -> [String: ActionConfig] {
 private func templateActions(_ template: ActionTemplate) -> [String: ActionConfig] {
     switch template {
     case .browser:
-        return [
-            KnobInput.rotateLeft.rawValue: shortcut("Previous tab", ["control", "shift", "tab"]),
-            KnobInput.rotateRight.rawValue: shortcut("Next tab", ["control", "tab"]),
-            KnobInput.press.rawValue: shortcut("Reload page", ["command", "r"]),
-            KnobInput.pressRotateLeft.rawValue: shortcut("Back", ["command", "["]),
-            KnobInput.pressRotateRight.rawValue: shortcut("Forward", ["command", "]"])
-        ]
+        // Volume stays on the knob; press + rotate walks the tabs.
+        var actions = templateActions(.media)
+        actions[KnobInput.pressRotateLeft.rawValue] = shortcut("Previous tab", ["control", "shift", "tab"])
+        actions[KnobInput.pressRotateRight.rawValue] = shortcut("Next tab", ["control", "tab"])
+        return actions
     case .coding:
         return [
             KnobInput.rotateLeft.rawValue: shortcut("Previous editor", ["command", "shift", "["]),
