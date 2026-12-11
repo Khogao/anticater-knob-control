@@ -2771,7 +2771,7 @@ private struct MacVolumeOverlayView: View {
         .padding(.top, 26)
         .frame(width: 200, height: 200)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(Color.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .environment(\.colorScheme, .dark)
     }
 
