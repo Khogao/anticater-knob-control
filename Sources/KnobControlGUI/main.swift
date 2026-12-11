@@ -2762,7 +2762,7 @@ private struct MacVolumeOverlayView: View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
             symbol
-                .font(.system(size: 78, weight: .medium)) // arcs about 7 pt, to read as heavy as the sun's rays
+                .font(.system(size: 78, weight: .regular)) // arcs about 6 pt, as the sun's rays
                 .foregroundStyle(bezelContentColor)
                 .frame(height: 96)
                 // The Mac's bezel centres its symbol 87 pt from the top.
