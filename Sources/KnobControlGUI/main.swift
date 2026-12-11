@@ -1640,6 +1640,7 @@ private struct ShowConsoleButton: View {
 
     var body: some View {
         Button("Show console") {
+            NSApp.setActivationPolicy(.regular)
             openWindow(id: mainWindowID)
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -1701,10 +1702,16 @@ private struct KnobControlApp: App {
                 .environmentObject(appCatalog)
                 .frame(minWidth: 980, minHeight: 640)
                 .onAppear {
+                    // In the Dock only while the console is open; closed, the
+                    // app lives on in the menu bar alone.
+                    NSApp.setActivationPolicy(.regular)
                     frontmost.start()
                     appCatalog.refresh()
                     KnobLightFollower.shared.start(store: store)
                     knobService.startAtLaunch(store: store)
+                }
+                .onDisappear {
+                    NSApp.setActivationPolicy(.accessory)
                 }
         }
         .windowStyle(.titleBar)
