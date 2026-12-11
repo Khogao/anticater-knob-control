@@ -2740,6 +2740,19 @@ private struct ActionOverlayView: View {
 // shows for brightness): a 200 pt square at the bottom centre, a large symbol
 // and 16 segments. The speaker's arcs fill with the volume, using the
 // symbol's variable value.
+private struct BezelBlur: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .fullScreenUI
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.appearance = NSAppearance(named: .darkAqua)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
 private struct MacVolumeOverlayView: View {
     let payload: ActionOverlayPayload
 
@@ -2770,8 +2783,11 @@ private struct MacVolumeOverlayView: View {
         }
         .padding(.top, 26)
         .frame(width: 200, height: 200)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .background(Color.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        // Measured against the Mac's own bezel over white, grey, black, red
+        // and blue: full-screen-UI blur under 45% of near-black lets the
+        // desktop through by the same amount (white -> 0.36, black -> 0.11).
+        .background(Color(white: 0.08).opacity(0.45), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(BezelBlur().clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous)))
         .environment(\.colorScheme, .dark)
     }
 
