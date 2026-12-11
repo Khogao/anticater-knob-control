@@ -2750,26 +2750,28 @@ private struct MacVolumeOverlayView: View {
             Spacer(minLength: 0)
             symbol
                 .font(.system(size: 78, weight: .light))
-                .foregroundStyle(.white.opacity(0.88))
+                .foregroundStyle(bezelContentColor)
                 .frame(height: 96)
+                // The Mac's bezel centres its symbol 87 pt from the top.
+                .offset(y: -10)
             Spacer(minLength: 0)
             HStack(spacing: 1) {
                 ForEach(0..<segmentCount, id: \.self) { index in
                     Rectangle()
-                        .fill(index < filledSegments ? Color.white.opacity(0.85) : Color.clear)
+                        .fill(index < filledSegments ? bezelContentColor : Color.clear)
                 }
             }
             .padding(1)
             .frame(height: 9)
             .background(Color.black.opacity(0.28))
             .padding(.horizontal, 20)
-            .padding(.bottom, 22)
+            .padding(.bottom, 17)
             .accessibilityLabel(payload.title)
         }
         .padding(.top, 26)
         .frame(width: 200, height: 200)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .background(Color.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .environment(\.colorScheme, .dark)
     }
 
@@ -2865,31 +2867,37 @@ private struct SunSymbol: View {
     let level: Double
     private let rays = 8
 
+    // Sizes in points, measured on the Mac's own brightness bezel (macOS
+    // 27.2, the one the keyboard's brightness keys show): ring 23 pt across
+    // its outer edge, rays from 32 to 55 pt from the centre, 6 pt lines.
+    // The rays are that long at 100% and shrink to a dot at 0.
     var body: some View {
         Canvas { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            let side = min(size.width, size.height)
-            // From a dot at 0 to full length at 100%.
-            let outer = 0.29 + 0.18 * min(max(level, 0), 1)
-            // As thick as the speaker symbol's arcs (about 4.75 pt, measured).
-            let style = StrokeStyle(lineWidth: side * 0.057, lineCap: .round)
+            let line: CGFloat = 6
+            let style = StrokeStyle(lineWidth: line, lineCap: .round)
+            let ring: CGFloat = 23 - line / 2
             context.stroke(
-                Path(ellipseIn: CGRect(x: center.x - side * 0.17, y: center.y - side * 0.17, width: side * 0.34, height: side * 0.34)),
-                with: .color(.white),
+                Path(ellipseIn: CGRect(x: center.x - ring, y: center.y - ring, width: ring * 2, height: ring * 2)),
+                with: .color(bezelContentColor),
                 style: style
             )
+            let inner: CGFloat = 32 + line / 2
+            let outer = inner + (55 - line / 2 - inner) * CGFloat(min(max(level, 0), 1))
             for index in 0..<rays {
-                // Clockwise from the top.
                 let angle = -Double.pi / 2 + Double(index) * 2 * .pi / Double(rays)
                 var ray = Path()
-                ray.move(to: CGPoint(x: center.x + cos(angle) * side * 0.29, y: center.y + sin(angle) * side * 0.29))
-                ray.addLine(to: CGPoint(x: center.x + cos(angle) * side * outer, y: center.y + sin(angle) * side * outer))
-                context.stroke(ray, with: .color(.white), style: style)
+                ray.move(to: CGPoint(x: center.x + cos(angle) * inner, y: center.y + sin(angle) * inner))
+                ray.addLine(to: CGPoint(x: center.x + cos(angle) * outer, y: center.y + sin(angle) * outer))
+                context.stroke(ray, with: .color(bezelContentColor), style: style)
             }
         }
-        .frame(width: 88, height: 88)
+        .frame(width: 116, height: 116)
     }
 }
+
+// The grey of the symbols and segments on the Mac's own bezel (measured).
+private let bezelContentColor = Color(white: 0.6)
 
 private final class OverlayPanel: NSPanel {
     override var canBecomeKey: Bool { false }
