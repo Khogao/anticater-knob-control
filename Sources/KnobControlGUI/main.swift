@@ -135,6 +135,7 @@ private enum ActionType: String, CaseIterable, Identifiable, Codable {
 }
 
 private enum ActionTemplate: String, CaseIterable, Identifiable {
+    case global
     case browser
     case coding
     case media
@@ -145,6 +146,7 @@ private enum ActionTemplate: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .global: return "Global"
         case .browser: return "Browser"
         case .coding: return "Code"
         case .media: return "Media"
@@ -155,7 +157,8 @@ private enum ActionTemplate: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .browser: return "Tabs, reload, back/forward"
+        case .global: return "Volume, play/pause, screen brightness on press + rotate"
+        case .browser: return "Volume, play/pause, previous/next tab on press + rotate"
         case .coding: return "Editor switching, command palette, problem navigation"
         case .media: return "Volume, play/pause, previous/next track"
         case .design: return "Brush size, hardness, brush tool"
@@ -588,7 +591,9 @@ private final class ConfigStore: ObservableObject {
         guard !trimmed.isEmpty else { return }
 
         if config.apps[trimmed] == nil {
-            config.apps[trimmed] = defaultActions()
+            // A new app starts as a copy of Global default, so the knob keeps
+            // working in it until its own actions are set.
+            config.apps[trimmed] = config.global
         }
         selectedProfile = .app(trimmed)
         status = "Added \(trimmed)"
@@ -623,7 +628,7 @@ private final class ConfigStore: ObservableObject {
             if modifierMode == .none {
                 config.apps[bundleID] = actions
             } else {
-                var appActions = config.apps[bundleID] ?? defaultActions()
+                var appActions = config.apps[bundleID] ?? config.global
                 appActions = merging(actions, into: appActions, modifierMode: modifierMode)
                 config.apps[bundleID] = appActions
             }
@@ -850,7 +855,11 @@ private final class KnobService: ObservableObject {
         IOHIDManagerRegisterDeviceMatchingCallback(manager, { context, _, _, device in
             guard let context else { return }
             let service = Unmanaged<KnobService>.fromOpaque(context).takeUnretainedValue()
-            Task { @MainActor in service.updateConnectedDevice(deviceName(device)) }
+            Task { @MainActor in
+                service.updateConnectedDevice(deviceName(device))
+                // A reconnected knob comes back without the remap.
+                if service.isRunning { KnobKeyRemap.apply() }
+            }
         }, Unmanaged.passUnretained(self).toOpaque())
 
         IOHIDManagerRegisterDeviceRemovalCallback(manager, { context, _, _, _ in
@@ -938,6 +947,7 @@ private final class KnobService: ObservableObject {
                 return
             }
             listenMode = "Normal listening"
+            KnobKeyRemap.apply()
             if NativeKeyBlocker.start() {
                 deviceStatus = "Normal listening started; the knob's own volume keys are blocked"
             } else {
@@ -958,6 +968,7 @@ private final class KnobService: ObservableObject {
         guard let manager else { return }
         flushPendingPressActions()
         NativeKeyBlocker.stop()
+        KnobKeyRemap.clear()
         discard(manager)
         self.manager = nil
         isRunning = false
@@ -1376,6 +1387,10 @@ private final class KnobService: ObservableObject {
         if overlay.style == .macVolume {
             OverlayPresenter.shared.show(overlay)
         }
+        if result.ok, let keys = action.keys, keys.count == 1,
+           ["brightness_up", "brightness_down"].contains(keys[0].lowercased()) {
+            BrightnessBezel.show(up: keys[0].lowercased() == "brightness_up")
+        }
     }
 
     private func currentAppContext() -> AppContext {
@@ -1408,6 +1423,54 @@ private final class KnobService: ObservableObject {
 
     private func refreshAccessibilityStatus() {
         accessibilityStatus = AXIsProcessTrusted() ? "Accessibility: allowed" : "Accessibility: not allowed"
+    }
+}
+
+// On macOS 27 the knob's media keys no longer pass through a session event
+// tap: macOS changes the volume itself, so NativeKeyBlocker cannot drop them
+// and each detent moved the volume twice (the app's step and macOS's 1/16
+// step). A UserKeyMapping on the knob alone turns them into F20 inside the HID
+// event system, before macOS acts on them. The app still reads the raw
+// consumer usages through IOHIDManager. Measured on macOS 27.2.1 over
+// Bluetooth: one even 6% step per detent with the remap, two without.
+// The mapping lasts until the knob reconnects, so it is applied again then,
+// and removed when listening stops or the app quits so the knob keeps its own
+// keys without the app.
+enum KnobKeyRemap {
+    private static let f20: UInt64 = 0x7_0000_006F
+    // Consumer page usages: volume up / down, mute, play / pause,
+    // brightness up / down.
+    private static let usages: [UInt64] = [0xE9, 0xEA, 0xE2, 0xCD, 0x6F, 0x70]
+    private static var quitObserver: NSObjectProtocol?
+
+    static func apply() {
+        let pairs = usages.map {
+            "{\"HIDKeyboardModifierMappingSrc\":\(0xC_0000_0000 | $0),\"HIDKeyboardModifierMappingDst\":\(f20)}"
+        }
+        run(set: "{\"UserKeyMapping\":[\(pairs.joined(separator: ","))]}")
+        if quitObserver == nil {
+            quitObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+            ) { _ in clear() }
+        }
+    }
+
+    static func clear() {
+        run(set: "{\"UserKeyMapping\":[]}")
+    }
+
+    private static func run(set json: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
+        process.arguments = [
+            "property", "--matching", "{\"VendorID\":\(vendorID),\"ProductID\":\(productID)}", "--set", json
+        ]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {}
     }
 }
 
@@ -1527,8 +1590,10 @@ private enum NativeKeyBlocker {
         if type == .keyDown || type == .keyUp {
             // F13 is a key no Mac keyboard has; the knob sends it for hold + turn
             // (see knobInput). Drop it so it reaches no other app.
-            let isF13 = event.getIntegerValueField(.keyboardEventKeycode) == 0x69 // kVK_F13
-            return isF13 && event.getIntegerValueField(.eventSourceUserData) != ownEventTag ? nil : Unmanaged.passUnretained(event)
+            // F20 is what KnobKeyRemap turns the knob's media keys into.
+            let keycode = event.getIntegerValueField(.keyboardEventKeycode)
+            let isKnobKey = keycode == 0x69 || keycode == 0x5A // kVK_F13, kVK_F20
+            return isKnobKey && event.getIntegerValueField(.eventSourceUserData) != ownEventTag ? nil : Unmanaged.passUnretained(event)
         }
         guard type.rawValue == 14,
               event.getIntegerValueField(.eventSourceUserData) != ownEventTag,
@@ -1580,6 +1645,7 @@ private struct ShowConsoleButton: View {
 
     var body: some View {
         Button("Show console") {
+            NSApp.setActivationPolicy(.regular)
             openWindow(id: mainWindowID)
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -1641,10 +1707,16 @@ private struct KnobControlApp: App {
                 .environmentObject(appCatalog)
                 .frame(minWidth: 980, minHeight: 640)
                 .onAppear {
+                    // In the Dock only while the console is open; closed, the
+                    // app lives on in the menu bar alone.
+                    NSApp.setActivationPolicy(.regular)
                     frontmost.start()
                     appCatalog.refresh()
                     KnobLightFollower.shared.start(store: store)
                     knobService.startAtLaunch(store: store)
+                }
+                .onDisappear {
+                    NSApp.setActivationPolicy(.accessory)
                 }
         }
         .windowStyle(.titleBar)
@@ -1738,15 +1810,24 @@ private struct ContentView: View {
     @EnvironmentObject private var knobService: KnobService
     @EnvironmentObject private var appCatalog: AppCatalog
     @State private var newBundleID = ""
-    @State private var selectedTemplate: ActionTemplate = .browser
+    @State private var selectedTemplate: ActionTemplate = .global
     @State private var selectedModifierMode: ModifierMode = .none
     @State private var newTitleText = ""
     @ObservedObject private var loginItem = LoginItem.shared
+    // The sidebar width the user last dragged to, so a relaunch opens at it
+    // instead of the default.
+    @AppStorage("sidebarWidth") private var sidebarWidth: Double = 280
 
     var body: some View {
         NavigationSplitView {
             sidebar
-                .navigationSplitViewColumnWidth(min: 230, ideal: 280)
+                .background(GeometryReader { geometry in
+                    Color.clear.onChange(of: geometry.size.width) { _, width in
+                        // Below the minimum means collapsed or mid-layout.
+                        if width >= 230 { sidebarWidth = width.rounded() }
+                    }
+                })
+                .navigationSplitViewColumnWidth(min: 230, ideal: max(230, sidebarWidth), max: 600)
         } detail: {
             VStack(spacing: 0) {
                 header
@@ -1937,25 +2018,47 @@ private struct ContentView: View {
             .foregroundStyle(.secondary)
             .fixedSize()
 
-        Picker("Template", selection: $selectedTemplate) {
+        // Clicking a template applies it to the profile on screen; the filled
+        // button is the template that profile's actions match (none once they
+        // have been changed by hand). Before, the highlight was only a choice
+        // waiting for "Apply" and read as if it were in force. Plain buttons,
+        // not a segmented Picker: a Picker's selection binding is also set by
+        // SwiftUI itself, and here a set writes the profile.
+        HStack(spacing: 4) {
             ForEach(ActionTemplate.allCases) { template in
-                Text(template.title).tag(template)
+                let button = Button(template.title) {
+                    selectedTemplate = template
+                    store.applyTemplate(template, modifierMode: selectedModifierMode)
+                }
+                .help(template.subtitle)
+                if appliedTemplate == template {
+                    button.buttonStyle(.borderedProminent)
+                } else {
+                    button.buttonStyle(.bordered)
+                }
             }
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
         .fixedSize()
-        .help(selectedTemplate.subtitle)
+
+        Text(appliedTemplate?.subtitle ?? "Custom actions, no template")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+    }
+
+    private var appliedTemplate: ActionTemplate? {
+        ActionTemplate.allCases.first { template in
+            let actions = templateActions(template)
+            return KnobInput.allCases.allSatisfy { input in
+                let current = store.actionBinding(input, modifierMode: selectedModifierMode).wrappedValue
+                return (current.keys ?? []).map { $0.lowercased() } == (actions[input.rawValue]?.keys ?? []).map { $0.lowercased() }
+            }
+        }
     }
 
     @ViewBuilder
     private var templateButtons: some View {
-        Button("Apply to current profile") {
-            store.applyTemplate(selectedTemplate, modifierMode: selectedModifierMode)
-        }
-        .fixedSize()
-
-        Button("Create for frontmost app and apply") {
+        Button("Add frontmost app as \(selectedTemplate.title)") {
             store.addCurrentApp(template: selectedTemplate, modifierMode: selectedModifierMode)
         }
         .fixedSize()
@@ -2667,6 +2770,23 @@ private struct ActionOverlayView: View {
     }
 }
 
+// Drawn after the Mac's own brightness / volume bezel (what MonitorControl
+// shows for brightness): a 200 pt square at the bottom centre, a large symbol
+// and 16 segments. The speaker's arcs fill with the volume, using the
+// symbol's variable value.
+private struct BezelBlur: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .fullScreenUI
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.appearance = NSAppearance(named: .darkAqua)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
 private struct MacVolumeOverlayView: View {
     let payload: ActionOverlayPayload
 
@@ -2674,52 +2794,163 @@ private struct MacVolumeOverlayView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 28)
-
-            Image(systemName: payload.systemImage)
-                .font(.system(size: 86, weight: .medium))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(.white.opacity(0.82))
-                .frame(height: 92)
-
-            Spacer(minLength: 16)
-
-            HStack(spacing: 3) {
+            Spacer(minLength: 0)
+            symbol
+                .font(.system(size: 78, weight: .regular)) // arcs about 6 pt, as the sun's rays
+                .foregroundStyle(bezelContentColor)
+                .frame(height: 96)
+                // The Mac's bezel centres its symbol 87 pt from the top.
+                .offset(y: -9)
+            Spacer(minLength: 0)
+            HStack(spacing: 1) {
                 ForEach(0..<segmentCount, id: \.self) { index in
                     Rectangle()
-                        .fill(index < filledSegments ? Color.white.opacity(0.82) : Color.black.opacity(0.34))
-                        .frame(width: 8, height: 8)
+                        .fill(index < filledSegments ? bezelContentColor : Color.clear)
                 }
             }
+            .padding(1)
+            // The Mac's track: 8 pt tall, bottom edge 20 pt above the box's.
+            .frame(height: 8)
+            .background(Color.black.opacity(0.28))
+            .padding(.horizontal, 20)
+            .padding(.bottom, 20)
             .accessibilityLabel(payload.title)
-
-            Spacer(minLength: 24)
         }
-        .frame(width: 228, height: 228)
-        .background(
-            LinearGradient(
-                colors: [
-                    Color.black.opacity(0.58),
-                    Color.black.opacity(0.48)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            ),
-            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(.white.opacity(0.08), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.28), radius: 28, x: 0, y: 14)
+        .padding(.top, 26)
+        .frame(width: 200, height: 200)
+        // Measured against the Mac's own bezel over white, grey, black, red
+        // and blue: full-screen-UI blur under 45% of near-black lets the
+        // desktop through by the same amount (white -> 0.36, black -> 0.11).
+        .background(Color(white: 0.08).opacity(0.15), in: RoundedRectangle(cornerRadius: 20, style: .continuous)) // Phi chose 15%, clearer than the Mac's (0.45)
+        .background(BezelBlur().clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous)))
+        .environment(\.colorScheme, .dark)
     }
+
+    @ViewBuilder
+    private var symbol: some View {
+        if isBrightness {
+            SunSymbol(level: progress)
+        } else if muted {
+            Image(systemName: "speaker.slash.fill")
+        } else {
+            Image(systemName: "speaker.wave.3.fill", variableValue: progress)
+        }
+    }
+
+    private var progress: Double { min(max(payload.progress ?? 0, 0), 1) }
+
+    private var isBrightness: Bool { payload.systemImage.hasPrefix("sun") }
+
+    private var muted: Bool { !isBrightness && (payload.systemImage.contains("slash") || progress == 0) }
 
     private var filledSegments: Int {
-        let progress = min(max(payload.progress ?? 0, 0), 1)
-        guard progress > 0 else { return 0 }
-        return max(1, Int((progress * Double(segmentCount)).rounded(.up)))
+        guard !muted, progress > 0 else { return 0 }
+        return max(1, Int((progress * Double(segmentCount)).rounded()))
     }
 }
+
+// MonitorControl draws the Mac's brightness bezel, whose sun never changes.
+// This shows the app's bezel over it instead, with the sun's rays following
+// the level MonitorControl saves as value16(<display>) in its preferences
+// (0...1, in 1/16 steps; read live on macOS 27.2 with MonitorControl 4.4).
+// Without MonitorControl nothing is shown here and its own bezel stays.
+@MainActor
+private enum BrightnessBezel {
+    private static let domain = "app.monitorcontrol.MonitorControl" as CFString
+    private static var lastLevel: Double?
+
+    static func show(up: Bool) {
+        guard let before = level() else { return }
+        // Shown at once with the expected level, so the Mac's bezel never
+        // shows first, then with the level MonitorControl saved.
+        let guess = min(max((lastLevel ?? before) + (up ? 1 : -1) / 16, 0), 1)
+        lastLevel = guess
+        present(guess)
+        for delay in [0.15, 0.45] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                MainActor.assumeIsolated {
+                    guard let read = level() else { return }
+                    lastLevel = read
+                    present(read)
+                }
+            }
+        }
+    }
+
+    private static func present(_ level: Double) {
+        OverlayPresenter.shared.show(ActionOverlayPayload(
+            title: "Brightness \(Int((level * 100).rounded()))%",
+            subtitle: "Brightness",
+            systemImage: "sun.max",
+            tint: .accentColor,
+            progress: level,
+            ok: true,
+            style: .macVolume
+        ))
+    }
+
+    // The level of the display that changed last, or of the only one.
+    private static var previous: [String: Double] = [:]
+    private static func level() -> Double? {
+        CFPreferencesAppSynchronize(domain)
+        guard let keys = CFPreferencesCopyKeyList(domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? [String] else {
+            return nil
+        }
+        var values: [String: Double] = [:]
+        for key in keys where key.hasPrefix("value16(") {
+            let raw = CFPreferencesCopyAppValue(key as CFString, domain)
+            if let number = raw as? NSNumber {
+                values[key] = number.doubleValue
+            } else if let text = raw as? String, let value = Double(text) {
+                values[key] = value
+            }
+        }
+        guard !values.isEmpty else { return nil }
+        let changed = values.first { previous[$0.key] != nil && previous[$0.key] != $0.value }
+        previous = values
+        return changed?.value ?? values.sorted { $0.key < $1.key }.first?.value
+    }
+}
+
+// The sun of the brightness bezel. SF Symbols' sun.max ignores a variable
+// value, so it is drawn here: all eight rays grow longer with the level.
+private struct SunSymbol: View {
+    let level: Double
+    private let rays = 8
+
+    // Sizes in points, measured on the Mac's own brightness bezel (macOS
+    // 27.2, the one the keyboard's brightness keys show): ring 23.75 pt in
+    // outer radius, rays from 32.25 to 55.75 pt from the centre, 6 pt lines,
+    // centre 3 pt above the speaker symbol's.
+    // The rays are that long at 100% and shrink to a dot at 0.
+    var body: some View {
+        Canvas { context, size in
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let line: CGFloat = 6
+            let style = StrokeStyle(lineWidth: line, lineCap: .round)
+            let ring: CGFloat = 23.75 - line / 2
+            context.stroke(
+                Path(ellipseIn: CGRect(x: center.x - ring, y: center.y - ring, width: ring * 2, height: ring * 2)),
+                with: .color(bezelContentColor),
+                style: style
+            )
+            let inner: CGFloat = 32.25 + line / 2
+            let outer = inner + (55.75 - line / 2 - inner) * CGFloat(min(max(level, 0), 1))
+            for index in 0..<rays {
+                let angle = -Double.pi / 2 + Double(index) * 2 * .pi / Double(rays)
+                var ray = Path()
+                ray.move(to: CGPoint(x: center.x + cos(angle) * inner, y: center.y + sin(angle) * inner))
+                ray.addLine(to: CGPoint(x: center.x + cos(angle) * outer, y: center.y + sin(angle) * outer))
+                context.stroke(ray, with: .color(bezelContentColor), style: style)
+            }
+        }
+        .frame(width: 116, height: 116)
+        .offset(y: -3)
+    }
+}
+
+// The grey of the symbols and segments on the Mac's own bezel (measured).
+private let bezelContentColor = Color(white: 0.6)
 
 private final class OverlayPanel: NSPanel {
     override var canBecomeKey: Bool { false }
@@ -2780,7 +3011,8 @@ private final class OverlayPresenter {
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        panel.level = .statusBar
+        // Above the Mac's own bezel, which it covers (a level of 1000 did not).
+        panel.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
 
         let hostingView = NSHostingView(rootView: ActionOverlayView(payload: payload))
@@ -2805,9 +3037,12 @@ private final class OverlayPresenter {
                 y: screenFrame.maxY - size.height - 34
             )
         case .macVolume:
+            // Where the Mac's own bezel sits: centred, 140 pt above the bottom
+            // of the screen (measured on macOS 27.2).
+            let frame = (NSScreen.main ?? NSScreen.screens.first)?.frame ?? screenFrame
             origin = NSPoint(
-                x: screenFrame.midX - size.width / 2,
-                y: screenFrame.midY - size.height / 2
+                x: frame.midX - size.width / 2,
+                y: frame.minY + 140
             )
         }
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
@@ -2819,7 +3054,7 @@ private final class OverlayPresenter {
         case .action:
             return NSSize(width: 310, height: payload.progress == nil ? 88 : 108)
         case .macVolume:
-            return NSSize(width: 228, height: 228)
+            return NSSize(width: 200, height: 200)
         }
     }
 
@@ -2828,7 +3063,8 @@ private final class OverlayPresenter {
         case .action:
             return 1.6
         case .macVolume:
-            return 1.15
+            // Outlasts the Mac's own brightness bezel underneath.
+            return 1.8
         }
     }
 }
@@ -3047,6 +3283,13 @@ private enum SystemAudioController {
 
         let target = min(max(before.value + delta, 0), 1)
         let write = setVolume(deviceID: deviceID, target)
+        // As the Mac's own keys do: mute at zero, unmute on the way up. Some
+        // outputs (a Bluetooth speaker) still play quietly at volume 0.
+        if target <= 0.001 {
+            setMuted(deviceID: deviceID, true)
+        } else if delta > 0 {
+            setMuted(deviceID: deviceID, false)
+        }
         let after = currentVolume(deviceID: deviceID)
         let beforeText = percent(before.value)
         let targetText = percent(target)
@@ -3133,6 +3376,21 @@ private enum SystemAudioController {
             source: successes > 0 ? "Channel volume" : "No writable volume property",
             status: statuses.first ?? -1
         )
+    }
+
+    private static func setMuted(deviceID: AudioDeviceID, _ muted: Bool) {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(deviceID, &address) else { return }
+        var current = UInt32(0)
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let wanted = UInt32(muted ? 1 : 0)
+        if AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &current) == noErr, current == wanted { return }
+        var value = wanted
+        AudioObjectSetPropertyData(deviceID, &address, 0, nil, size, &value)
     }
 
     private static func toggleMute() -> ActionRunResult {
@@ -4006,35 +4264,32 @@ private func knobInput(page: UInt32, usage: UInt32, intValue: Int, timestamp: UI
     }
 }
 
-private func defaultActions() -> [String: ActionConfig] {
-    var actions: [String: ActionConfig] = [:]
-    for input in KnobInput.allCases {
-        actions[input.rawValue] = ActionConfig.empty()
-    }
-    return actions
-}
-
 private func globalDefaultActions() -> [String: ActionConfig] {
-    templateActions(.media)
+    templateActions(.global)
 }
 
 private func templateActions(_ template: ActionTemplate) -> [String: ActionConfig] {
     switch template {
+    case .global:
+        // Volume on the knob, screen brightness on press + rotate.
+        var actions = templateActions(.media)
+        actions[KnobInput.pressRotateLeft.rawValue] = ActionConfig(type: "key", description: "Brightness Down", keys: ["brightness_down"], button: nil, clicks: nil, dx: nil, dy: nil, command: nil)
+        actions[KnobInput.pressRotateRight.rawValue] = ActionConfig(type: "key", description: "Brightness Up", keys: ["brightness_up"], button: nil, clicks: nil, dx: nil, dy: nil, command: nil)
+        return actions
     case .browser:
-        return [
-            KnobInput.rotateLeft.rawValue: shortcut("Previous tab", ["control", "shift", "tab"]),
-            KnobInput.rotateRight.rawValue: shortcut("Next tab", ["control", "tab"]),
-            KnobInput.press.rawValue: shortcut("Reload page", ["command", "r"]),
-            KnobInput.pressRotateLeft.rawValue: shortcut("Back", ["command", "["]),
-            KnobInput.pressRotateRight.rawValue: shortcut("Forward", ["command", "]"])
-        ]
+        // Volume stays on the knob; press + rotate walks the tabs.
+        var actions = templateActions(.media)
+        actions[KnobInput.pressRotateLeft.rawValue] = shortcut("Previous tab", ["control", "shift", "tab"])
+        actions[KnobInput.pressRotateRight.rawValue] = shortcut("Next tab", ["control", "tab"])
+        return actions
     case .coding:
         return [
             KnobInput.rotateLeft.rawValue: shortcut("Previous editor", ["command", "shift", "["]),
             KnobInput.rotateRight.rawValue: shortcut("Next editor", ["command", "shift", "]"]),
             KnobInput.press.rawValue: shortcut("Command palette", ["command", "shift", "p"]),
-            KnobInput.pressRotateLeft.rawValue: shortcut("Previous problem", ["f8"]),
-            KnobInput.pressRotateRight.rawValue: shortcut("Next problem", ["shift", "f8"])
+            // VS Code: F8 goes to the next problem, Shift+F8 to the previous.
+            KnobInput.pressRotateLeft.rawValue: shortcut("Previous problem", ["shift", "f8"]),
+            KnobInput.pressRotateRight.rawValue: shortcut("Next problem", ["f8"])
         ]
     case .media:
         return [
